@@ -350,6 +350,22 @@ as the owner. `JT_LOOPBACK_TRUST=0` means a loopback caller is never trusted, be
 a forwarded remote caller: `JATIFY_ADMIN_TOKEN` then never acts as the owner on `/team/*`, and setup ignores the body
 `tailscaleLogin`. The token is still required for the first setup, and the Tailscale link at setup still works.
 
+## Docs sites
+
+A project can show static documentation sites, such as a Sphinx or MkDocs build, to its members. Each site is a folder
+in the server's docs folder, named after its slug: `JT_DOCS`, by default `docs` next to the attachments folder (for
+the plain server `data/docs/`, in Docker `/data/docs/`). The server serves `<docs folder>/<slug>/` at
+`/docs/<slug>/`, with `index.html` for a folder, to signed-in people who can see a project that links the slug. Guests,
+hidden files, folder listings and paths outside the folder are refused.
+
+1. Copy the built site to `<docs folder>/<slug>/` (a slug is lowercase letters, digits and dashes).
+2. As a workspace admin, add the slug and a title in Project settings → **Docs sites**. The site appears in the sidebar
+   under the project. Only admins link sites, so a project cannot borrow another project's site by naming its slug.
+
+To replace a site without a moment of missing files, copy the new build to `<slug>.new`, then swap the folders:
+`mv <slug> <slug>.old && mv <slug>.new <slug> && rm -rf <slug>.old`. Pages are read on each request, so nothing needs a
+restart. `rsync --delay-updates` into the live folder works too.
+
 ## Translation (English ↔ Italian)
 
 Questlog can translate task text, comments and Lore pages between English and Italian on your own server, so each

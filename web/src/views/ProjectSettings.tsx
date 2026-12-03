@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type KeyboardEvent } from 'react';
 import type { OrgRole, Project, ProjectVisibility, User } from '../../../shared/types';
 import { dispatch } from '../api';
-import { canEditContent, canManageProject, useStore } from '../store';
+import { canEditContent, canManageProject, isAdmin, useStore } from '../store';
 import { Dialog } from '../components/Dialog';
 import { CoverPicker, coverFields, type CoverChoice } from '../components/CoverPicker';
 import { VisibilityField } from '../components/VisibilityField';
@@ -23,6 +23,7 @@ const ROLE_LABEL: Record<OrgRole, string> = { owner: 'Owner', admin: 'Admin', me
  */
 export function ProjectSettings({ project, onClose, initialTab = 'general' }: { project: Project; onClose: () => void; initialTab?: Tab }) {
   const manage = useStore((s) => canManageProject(s, project));
+  const admin = useStore(isAdmin);
   const TABS = ALL_TABS.filter(([k]) => k !== 'wikiTypes' || manage);
   const [picked, setTab] = useState<Tab>(initialTab);
   const tab: Tab = picked === 'wikiTypes' && !manage ? 'general' : picked;
@@ -125,6 +126,8 @@ export function ProjectSettings({ project, onClose, initialTab = 'general' }: { 
           {canEditGlossary && <button type="button" className="btn" onClick={() => setEditGlossary(true)}>Edit glossary</button>}
         </div>
 
+        {admin && <DocsSites project={project} />}
+
         <h3 className="sub">Archive and delete</h3>
         <div className="danger-zone">
           <div>
@@ -223,5 +226,40 @@ function OpenWikiTypes({ project, onClose, redirect }: { project: Project; onClo
       <p className="hint">Entity types now live in the Wiki, under Types, with their families and pictures. Save changes on General first: this closes the settings.</p>
       <p><button type="button" className="btn btn-primary" onClick={open}>Open Types in the Wiki</button></p>
     </div>
+  );
+}
+
+/** Docs sites the project links (server/docs.ts): each folder `<docs dir>/<slug>/` shows in the sidebar under the project. */
+function DocsSites({ project }: { project: Project }) {
+  const saved = project.docs ?? [];
+  const [rows, setRows] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setRows(project.docs ?? []), [project.docs]);
+  const valid = rows.every((d) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(d.slug) && d.title.trim())
+    && new Set(rows.map((d) => d.slug)).size === rows.length;
+  const dirty = JSON.stringify(rows) !== JSON.stringify(saved);
+  const edit = (i: number, k: 'slug' | 'title', v: string) => setRows(rows.map((d, j) => (j === i ? { ...d, [k]: v } : d)));
+  return (
+    <>
+      <h3 className="sub">Docs sites</h3>
+      <p className="hint">A static site copied to the server's docs folder, in a folder named after its slug. Members of this project open it from the sidebar at /docs/&lt;slug&gt;/.</p>
+      {rows.map((d, i) => (
+        <div key={i} className="row" role="group" aria-label={`Docs site ${i + 1}`}>
+          <label className="field"><span>Slug</span>
+            <input value={d.slug} placeholder="buildroom" onChange={(e) => edit(i, 'slug', e.target.value.toLowerCase())} /></label>
+          <label className="field"><span>Title</span>
+            <input value={d.title} placeholder="BuildRoom docs" maxLength={80} onChange={(e) => edit(i, 'title', e.target.value)} /></label>
+          <button type="button" className="btn btn-ghost" onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+        </div>
+      ))}
+      <div className="row">
+        {rows.length < 10 && <button type="button" className="btn" onClick={() => setRows([...rows, { slug: '', title: '' }])}>Add docs site</button>}
+        <button type="button" className="btn btn-primary" disabled={busy || !dirty || !valid}
+          onClick={async () => {
+            setBusy(true);
+            try { await dispatch('projects', 'update', { id: project.id, docs: rows.map((d) => ({ slug: d.slug, title: d.title.trim() })) }); } catch { /* toast */ } finally { setBusy(false); }
+          }}>Save docs sites</button>
+      </div>
+    </>
   );
 }

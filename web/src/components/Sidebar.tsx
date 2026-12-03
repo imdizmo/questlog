@@ -200,14 +200,16 @@ export function Sidebar({ route }: { route: Route }) {
                   ? <button type="button" className="side-tw" aria-expanded={r.open} aria-label={`${r.open ? 'Fold' : 'Unfold'} ${r.label}`} onClick={() => toggle(r)}><Icon name="chevron" size={13} /></button>
                   : <span className="side-tw leaf" aria-hidden />}
                 <Link href={r.href} className={`side-row ${r.kind}`} title={r.label} aria-current={current ? 'page' : undefined}
+                  {...(r.kind === 'docs' ? { target: '_blank', rel: 'noopener' } : {})}
                   aria-label={r.kind === 'list' ? `${r.label}, ${r.count} open` : undefined}>
                   {r.kind === 'list' && <span className="side-ring" style={{ ['--p' as string]: r.total ? Math.round(((r.done ?? 0) / r.total) * 100) : 0 }} aria-hidden />}
                   {r.kind === 'wiki' && <Icon name="book" size={16} />}
+                  {r.kind === 'docs' && <Icon name="doc" size={16} />}
                   {(r.kind === 'type' || r.kind === 'entry') && <Icon name={r.kind === 'type' ? 'tag' : 'doc'} size={15} />}
                   <span className="side-name">{marked(r.label, r.hit)}</span>
                   {r.count !== undefined && <span className="side-count">{r.count}</span>}
                 </Link>
-                {r.kind !== 'more' && <NewTabButton href={r.href} />}
+                {r.kind !== 'more' && r.kind !== 'docs' && <NewTabButton href={r.href} />}
               </div>
             );
           })}

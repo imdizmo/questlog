@@ -11,7 +11,7 @@ import { nameKey } from '../../shared/autolink';
 import { deckPath } from './cards';
 import { entryPath, kindPath, wikiPath } from './wiki';
 
-export type RowKind = 'project' | 'area' | 'list' | 'wiki' | 'type' | 'entry' | 'more';
+export type RowKind = 'project' | 'area' | 'list' | 'wiki' | 'type' | 'entry' | 'docs' | 'more';
 export interface SideRow {
   /** Stable id: also the key of its fold choice. */
   id: string;
@@ -198,6 +198,13 @@ export function sideRows(s: TreeState, stats: ListStats, query: string, folds: R
         under.push(row({ id, kind: 'wiki', level: 2, label: 'Wiki', href: wikiPath(p.seq), open, count: l.total, projectId: p.id }, wm));
         if (open) under.push(...groups);
       }
+    }
+    // Docs sites (server/docs.ts): server pages, not app routes; the sidebar opens them in a browser tab.
+    for (const d of p.docs ?? []) {
+      const dm = !!fq && match(d.title);
+      if (fq && !pm && !dm) continue;
+      if (dm) leads = true;
+      under.push(row({ id: `${p.id}/docs/${d.slug}`, kind: 'docs', level: 2, label: d.title, href: `/docs/${d.slug}/`, projectId: p.id }, dm));
     }
     if (fq && !pm && !leads) continue;
     const open = isOpen(p.id, 'project', leads);

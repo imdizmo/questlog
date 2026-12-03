@@ -190,6 +190,8 @@ export interface Project {
   createdAt: number;
   /** Words the translator keeps as written, or always renders as given per language (shared/translate.ts). */
   glossary?: GlossaryEntry[];
+  /** Docs sites the project links, served at /docs/<slug>/ (server/docs.ts). */
+  docs?: { slug: string; title: string }[];
 }
 
 export interface ProjectAccess {

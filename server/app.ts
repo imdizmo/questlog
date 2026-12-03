@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply }
 import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
+import { DOCS_CSP, registerDocsRoutes } from './docs';
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, unlinkSync, writeSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -46,7 +47,7 @@ import { shape as timeShape, TIMER_CAP_MS } from './commands/timers';
 import { billingConfig, syncBillingMode, handleStripeWebhook, StripeClient, stripeConfigured, STRIPE_API, type BillingConfig } from './billing';
 import { runBillingCommand } from './commands/billing';
 import { disabledGate, EXIT_OPTIONS, isOwner, isWorkspaceDisabled, runDangerZoneCommand } from './commands/dangerZone';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { checkSecret } from './secret';
 import { applyUnsubscribe, EMAIL_KINDS, emailConfig, emailPrefsOf, emailStatus, setEmailEnv, verifyUnsubscribeToken, type EmailConfig } from './email';
@@ -66,6 +67,8 @@ export interface AppOptions {
   hosts?: string[];
   /** Listening port used to build the default allow-list. */
   port?: number;
+  /** Project docs sites (server/docs.ts). Default: env JT_DOCS, else `docs` beside the attachment directory. */
+  docsDir?: string;
   /** Attachment directory. Default: env JT_FILES or data/files. */
   filesDir?: string;
   /** Per-file cap in MB. Default: env JT_MAX_FILE_MB or 250. */
@@ -321,7 +324,8 @@ export function buildApp(opts: AppOptions): FastifyInstance {
       reply.header('access-control-allow-origin', '*');
       return payload;
     }
-    if (!req.url.startsWith('/api/') && !req.url.startsWith('/dispatch/')) reply.header('content-security-policy', cspFor());
+    if (req.routeOptions?.url?.startsWith('/docs/')) reply.header('content-security-policy', DOCS_CSP);
+    else if (!req.url.startsWith('/api/') && !req.url.startsWith('/dispatch/')) reply.header('content-security-policy', cspFor());
     return payload;
   });
 
@@ -689,6 +693,12 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   registerOpenRoutes(app, {
     db, needUser, visibleCard, ip, limits: opts.open,
     viewer: (req) => sessionUser(db, req.cookies[SESSION_COOKIE] ?? ''),
+  });
+
+  // ---- project docs sites (server/docs.ts): <JT_DOCS or the folder beside the files folder>/<slug>/ at /docs/<slug>/ ----
+  registerDocsRoutes(app, {
+    db, dir: resolve(opts.docsDir ?? process.env.JT_DOCS ?? join(dirname(filesDir), 'docs')),
+    viewer: (req) => { const u = sessionUser(db, req.cookies[SESSION_COOKIE] ?? ''); return !u ? null : isGuest(db, u.id) ? 'guest' : sessionActor(u); },
   });
 
   // ---- Discord and Slack (server/integrations/*): signed server-to-server endpoints, admin settings ----

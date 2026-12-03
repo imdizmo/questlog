@@ -20,7 +20,9 @@ export function Login({ onDone }: { onDone: () => void }) {
     try {
       await api.login({ email, password });
       onDone();
-      navigate(safeNext(query.get('next')), { replace: true });
+      const next = safeNext(query.get('next'));
+      // Docs sites are server pages, not app routes (server/docs.ts).
+      if (next.startsWith('/docs/')) location.assign(next); else navigate(next, { replace: true });
     } catch (err) {
       setError(messageFor(err instanceof ApiError ? err.code : 'network'));
     } finally {

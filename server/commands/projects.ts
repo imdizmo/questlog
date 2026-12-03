@@ -16,6 +16,7 @@ import type { Command, Ctx } from '../dispatch';
 import { assertFeature, assertProjectSlots } from '../billing';
 import { assertCoverUsable, coverSchema, projectCoverIds, releaseCover, unlinkCovers } from '../covers';
 import type { Cover } from '../../shared/covers';
+import { DOCS_SLUG } from '../docs';
 
 const deckType = z.enum(['asset', 'task', 'doc', 'mixed']);
 const visibility = z.enum(['full', 'limited']);
@@ -73,6 +74,11 @@ const glossarySchema = z.array(z.strictObject({ term: z.string().trim().min(1).m
   .max(200)
   .refine((g) => new Set(g.map((e) => e.term.toLowerCase())).size === g.length, 'duplicate term');
 
+/** Docs sites the project links (server/docs.ts): folder slug and the title shown in the project's menu. */
+const docsSchema = z.array(z.strictObject({ slug: z.string().regex(DOCS_SLUG), title: z.string().trim().min(1).max(80) }))
+  .max(10)
+  .refine((d) => new Set(d.map((e) => e.slug)).size === d.length, 'duplicate slug');
+
 export const projectCommands: Record<string, Command> = {
   'projects/create': {
     schema: z.object({ name: z.string().trim().min(1), visibility: visibility.optional(), cover: coverSchema.optional(), coverUrl: z.string().optional(), template: z.enum(TEMPLATE_IDS as [string, ...string[]]).optional() }),
@@ -110,12 +116,16 @@ export const projectCommands: Record<string, Command> = {
       cover: coverSchema.optional(),
       coverUrl: z.string().optional(),
       glossary: glossarySchema.optional(),
+      docs: docsSchema.optional(),
     }),
     run(ctx, input) {
       const { db } = ctx;
       const needsManage = input.name !== undefined || input.visibility !== undefined || input.isArchived !== undefined || input.cover !== undefined || input.coverUrl !== undefined;
       if (needsManage || (input.spaces === undefined && input.tags === undefined && input.glossary === undefined)) assertCan(db, ctx.actor, 'project.manage', input.id);
       if (input.spaces !== undefined || input.tags !== undefined || input.glossary !== undefined) assertCan(db, ctx.actor, 'content.edit', input.id);
+      // A slug opens a server folder to the project's members: only workspace admins link one, so a project manager cannot
+      // reach another project's site by naming its slug.
+      if (input.docs !== undefined) assertCan(db, ctx.actor, 'account.manage');
       const p = projectRow(db, input.id);
       if (!p) throw new AppError(404, 'not_found');
       if (input.coverUrl !== undefined) throw new AppError(400, 'invalid_input');
@@ -152,7 +162,7 @@ export const projectCommands: Record<string, Command> = {
           }
         }
       }
-      db.prepare('UPDATE projects SET name=?, visibility=?, is_archived=?, spaces_json=?, tags_json=?, cover_json=?, keep_names_json=? WHERE id=?').run(
+      db.prepare('UPDATE projects SET name=?, visibility=?, is_archived=?, spaces_json=?, tags_json=?, cover_json=?, keep_names_json=?, docs_json=? WHERE id=?').run(
         input.name ?? p.name,
         input.visibility ?? p.visibility,
         (input.isArchived ?? p.isArchived) ? 1 : 0,
@@ -160,6 +170,7 @@ export const projectCommands: Record<string, Command> = {
         JSON.stringify(input.tags ?? p.tags),
         input.cover === undefined ? (p.cover ? JSON.stringify(p.cover) : null) : input.cover && JSON.stringify(input.cover),
         JSON.stringify(input.glossary ?? p.glossary),
+        JSON.stringify(input.docs ?? p.docs),
         input.id,
       );
       if (input.cover !== undefined) releaseCover(ctx, p.cover as Cover);

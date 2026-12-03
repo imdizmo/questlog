@@ -3,6 +3,15 @@
 What changed in each Questlog release. The release workflow publishes the section for a tag as that release's notes,
 so add a section here before tagging. When releasing, rename `[Unreleased]` to the version and date; the release job fails if the section is missing.
 
+## [0.5.1] - 2026-12-03
+
+### Docs sites for a project
+- A project can link static documentation sites (for example a Sphinx build, with its search). Members of the project
+  open each one from the sidebar, under the project; the server serves it at `/docs/<slug>/` behind the normal sign-in.
+- Workspace admins add or remove sites in Project settings → Docs sites (a slug and a title).
+- Sites are folders in the server's docs folder (`JT_DOCS`, by default `docs` beside the attachments folder). Copy a
+  new build in place; a folder renamed into place is served at once.
+
 ## [0.5.0] - 2026-11-27
 
 ### Assistants can arrange vision boards
