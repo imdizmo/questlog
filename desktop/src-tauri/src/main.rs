@@ -1348,7 +1348,16 @@ fn dock(window: &Window, strip_view: &Webview, view: &Webview) -> bool {
 fn open_external(app: &tauri::AppHandle, url: &Url) {
     if let Err(e) = app.opener().open_url(url.as_str(), None::<&str>) {
         eprintln!("questlog: could not open {url}: {e}");
+        shell::dlog(&format!("could not open {url} in the browser: {e}"));
     }
+}
+
+/// The opener, for `open_external` only. Its default script takes every click on a `target=_blank` link (and every
+/// Ctrl/Shift+click on a link), cancels it and asks for `plugin:opener|open_url` over IPC, which the server's page
+/// is not granted (capabilities/default.json): the click did nothing. Without the script the webview turns those
+/// clicks into new-window requests, which `on_new_window` sends to the browser.
+fn opener<R: tauri::Runtime>() -> impl tauri::plugin::Plugin<R> {
+    tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build()
 }
 
 /// The folder holding the Questlog executable, `runtime/`, `server/` and `web/`.
@@ -1408,7 +1417,7 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_opener::init())
+        .plugin(opener())
         .on_menu_event(|app, event| {
             if let Some(ws) = app.try_state::<Arc<Workspace>>() {
                 on_menu(&ws, event.id().as_ref());
@@ -2123,6 +2132,14 @@ mod tests {
         assert_eq!(nav("tauri://localhost/index.html", 8790), Nav::Block);
         assert_eq!(nav("http://127.0.0.1:8790@evil.com/", 8790), Nav::External);
         assert_eq!(nav("http://127.0.0.1.evil.com:8790/", 8790), Nav::External);
+    }
+
+    #[test]
+    fn opener_leaves_link_clicks_to_the_webview() {
+        use tauri::plugin::Plugin;
+        // The default opener injects a click handler into every page; ours must not (see `opener`).
+        assert!(tauri_plugin_opener::init::<tauri::Wry>().initialization_script().is_some());
+        assert!(opener::<tauri::Wry>().initialization_script().is_none());
     }
 
     #[test]

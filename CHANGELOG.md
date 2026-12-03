@@ -3,6 +3,13 @@
 What changed in each Questlog release. The release workflow publishes the section for a tag as that release's notes,
 so add a section here before tagging. When releasing, rename `[Unreleased]` to the version and date; the release job fails if the section is missing.
 
+## [0.5.2] - 2026-12-04
+
+### Fixes
+- Desktop app: links that open in a new tab (the sidebar's docs sites, "View commit", invoices, YouTube and file
+  links), and Ctrl/Shift+click on a link, did nothing. They open in your browser again, on Linux and Windows. A link
+  the browser cannot be started for is noted in `logs/desktop.log`.
+
 ## [0.5.1] - 2026-12-03
 
 ### Docs sites for a project
