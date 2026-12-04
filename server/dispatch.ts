@@ -174,7 +174,10 @@ export function dispatchAll(
     return { cmd, input: parsed.data };
   });
   const r = runAction(db, actor, (ctx) => {
-    const out = steps.map(({ cmd, input }) => cmd.run(ctx, input) ?? {});
+    const out = steps.map(({ cmd, input }, i) => {
+      // `step` on the error: which call of the batch refused (delete_cards names its task from it).
+      try { return cmd.run(ctx, input) ?? {}; } catch (e) { if (e instanceof AppError) Object.assign(e, { step: i }); throw e; }
+    });
     opts.beforeCommit?.(out);
     return out;
   });

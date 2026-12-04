@@ -502,6 +502,10 @@ export interface HistoryChange {
   to?: unknown;
   /** 'entry' only. */
   fields?: string[];
+  /** 'entry' only: each changed field's value before and after (null: none). Left out when too large to keep. */
+  values?: Record<string, { from: unknown; to: unknown }>;
+  /** In lists, in place of `values`: the version read on its own has them. */
+  hasValues?: boolean;
   /** 'block' only: the block's title. */
   title?: string;
   type?: { from: string | null; to: string | null };
@@ -528,6 +532,8 @@ export interface CardHistory {
   changerId: string;
   at: number;
   changes: HistoryChange[];
+  /** The text this version left is kept: GET /api/cards/:id/texts/:version has it and the text before it. */
+  hasText?: boolean;
 }
 
 export interface Milestone {

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   COLORS, DEFAULT_SIZE, GRID, NODE_TYPES, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
-  adoptAfterResize, autoSides, containerAt, edgePath, filterSize, imageSize, newId, newNodeAt,
+  adoptAfterResize, autoSides, containerAt, edgePath, filterSize, imageSize, newId, newNodeAt, releaseAfterResize,
   nearestSide, nodesToDelete, parseYouTube, smartAggregate, snap, spotBeside,
   type BoardEdge, type BoardNode,
 } from '../shared/board';
@@ -85,6 +85,18 @@ describe('containerAt', () => {
   it('excludes the node itself and its descendants', () => {
     expect(containerAt(nodes, { x: 150, y: 150, w: 40, h: 40 }, 'inner')).toBe('outer');
     expect(containerAt(nodes, { x: 150, y: 150, w: 40, h: 40 }, 'outer')).toBeNull();
+  });
+});
+
+describe('releaseAfterResize', () => {
+  it('lets go of children that no longer fit, to the container around them or none', () => {
+    const outer = node('outer', 0, 0, 500, 500);
+    const c = node('c', 100, 100, 100, 100, 'outer'); // made smaller: was 300 wide
+    const stays = node('in', 110, 110, 40, 40, 'c', 'text');
+    const out = node('out', 300, 110, 40, 40, 'c', 'text');
+    expect(releaseAfterResize([outer, c, stays, out], 'c')).toEqual([{ id: 'out', parent: 'outer' }]);
+    expect(releaseAfterResize([c, stays, out], 'c')).toEqual([{ id: 'out', parent: null }]);
+    expect(releaseAfterResize([], 'nope')).toEqual([]);
   });
 });
 

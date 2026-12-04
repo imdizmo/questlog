@@ -42,7 +42,7 @@ test('upload a CSV, map a status value, import into a deck, see the cards', asyn
   await expect(settings.getByRole('alert')).toHaveText('Choose the list to import into.');
   await settings.getByRole('combobox', { name: 'List', exact: true }).selectOption({ label: title });
   await button.click();
-  await expect(settings.getByRole('status')).toHaveText('Imported 3 tasks.');
+  await expect(settings.getByTestId('workspace-menu-pane').getByRole('status')).toHaveText('Imported 3 tasks.'); // in the pane: the toast region is a status too
 
   const snap = await snapshot(page);
   const byContent = (s: string) => snap.cards.find((x: any) => x.content.includes(s));

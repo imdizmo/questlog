@@ -3,7 +3,7 @@ import { newId, toCamel } from '../db';
 import type { Db } from '../db';
 import { AppError } from '../errors';
 import { assertCan, can, projectConfined } from '../permissions';
-import { entryChange, recordHistory } from '../history';
+import { entryChange, recordHistory, recordText } from '../history';
 import { keyFromName } from '../../shared/wiki';
 import { canSeeCard, cardProjectId, handleMap } from '../access';
 import { cardDone, cardReopened, handSyncOwner, insertHand } from './hand';
@@ -546,7 +546,8 @@ export function applyCardUpdate(ctx: Ctx, card: any, input: CardPatch): void {
   const fresh = cardRow(db, card.id)!;
   const moved = applyTransition(ctx, fresh, { status: input.status, visibility: input.visibility });
   changes.push(...moved);
-  recordHistory(db, card.id, actor.id, changes);
+  const v = recordHistory(db, card.id, actor.id, changes);
+  if (content !== card.content) recordText(db, card.id, actor.id, card.content, content, v);
   releaseTemplate(ctx, card.id);
   // Viewers of the old project who can't see the new one must drop their copy.
   if (oldProjectId && oldProjectId !== newProjectId) ctx.emit('card', 'remove', { id: card.id, projectId: oldProjectId });

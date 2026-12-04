@@ -262,6 +262,12 @@ test('vision board canvas: place, edit, move, contain, colour, delete, undo, two
   await expect.poll(async () => (await posOf(keys)).y).toBe(k0.y + 100);
   await page.keyboard.press('Alt+ArrowRight');
   await expect.poll(async () => (await posOf(keys)).w).toBe(180);
+  // A held key repeats before the page has drawn the last step: three repeats in one go still make three steps.
+  const held = await posOf(keys);
+  await keys.evaluate((el) => { for (let i = 0; i < 3; i++) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); });
+  await expect.poll(async () => (await posOf(keys)).x).toBe(held.x + 60);
+  await keys.evaluate((el) => { for (let i = 0; i < 3; i++) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); });
+  await expect.poll(async () => (await posOf(keys)).x).toBe(held.x);
   // Enter edits; Esc cancels and focus is back on the node.
   await page.keyboard.press('Enter');
   await expect(page.getByRole('textbox', { name: 'Text' })).toBeFocused();
@@ -295,6 +301,11 @@ test('vision board canvas: place, edit, move, contain, colour, delete, undo, two
   await expect(zoom.getByRole('button', { name: /^Zoom 100%/ })).toBeVisible();
   await page.keyboard.press(' ');
   await expect(bar).toBeVisible();
+  // Backspace with focus on a board button (here: zoom) leaves the selected node alone.
+  await zoom.getByRole('button', { name: /^Zoom 100%/ }).focus();
+  await page.keyboard.press('Backspace');
+  await expect(keys).toHaveCount(1);
+  await keys.focus();
   await page.keyboard.press('Delete');
   await expect(keys).toHaveCount(0);
   await expect(view).toBeFocused();

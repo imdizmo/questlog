@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { GuidedStartHost } from './components/wiki/GuidedStart';
 import { api, dispatch } from './api';
 import { isAdmin, settingsOf, store, useStore } from './store';
@@ -461,9 +462,27 @@ function LoadError() {
   );
 }
 
+/**
+ * The modal dialog on top, if any. A modal sits in the browser's top layer and makes the rest of the page inert, so
+ * toasts are shown inside it: above it, announced and clickable.
+ */
+function useTopDialog(): HTMLDialogElement | null {
+  const [host, setHost] = useState<HTMLDialogElement | null>(null);
+  useEffect(() => {
+    const find = () => setHost([...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].filter((d) => d.matches(':modal')).pop() ?? null);
+    find();
+    // ponytail: looks again after any change to the page; a dialog registry if this ever shows up in a profile.
+    const mo = new MutationObserver(find);
+    mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
+    return () => mo.disconnect();
+  }, []);
+  return host;
+}
+
 function Toasts() {
   const toasts = useToasts();
-  return (
+  const host = useTopDialog();
+  const list = (
     <div className="toasts" role="status" aria-live="polite">
       {toasts.map((t) => (
         <div key={t.id} className={`toast toast-${t.tone}`}>
@@ -474,4 +493,5 @@ function Toasts() {
       ))}
     </div>
   );
+  return host ? createPortal(list, host) : list;
 }

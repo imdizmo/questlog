@@ -21,6 +21,7 @@ test('? opens the shortcut panel, Esc closes it, / focuses search, ? in the box 
   await page.keyboard.press('Shift+?');
   await expect(panel(page)).toBeVisible();
   await expect(panel(page)).toContainText('Alt+P');
+  await expect(panel(page).getByRole('heading', { name: 'In a wiki graph' })).toBeVisible();
   await expect(panel(page).getByText('/', { exact: true })).toBeVisible();
   await expect(panel(page).getByText('Coming later')).toHaveCount(1);
   await page.keyboard.press('Shift+?');

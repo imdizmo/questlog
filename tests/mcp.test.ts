@@ -114,7 +114,7 @@ describe('MCP server', () => {
     const r = await rpc(token, 'tools/list');
     const tools = r.json().result.tools as { name: string; description: string; inputSchema: { type: string } }[];
     const expected = [
-      'get_context', 'list_decks', 'search_cards', 'get_card', 'get_comments', 'get_card_history', 'list_conversations',
+      'get_context', 'list_decks', 'search_cards', 'get_card', 'get_comments', 'get_card_history', 'get_card_version', 'list_conversations',
       'search_comments', 'list_hand', 'list_milestones', 'list_runs', 'list_members', 'list_assets',
       'create_card', 'create_cards', 'update_card', 'update_cards', 'add_comment', 'update_comment', 'set_thread_resolved',
       'set_thread_participation', 'add_to_hand', 'remove_from_hand', 'move_in_hand', 'create_deck', 'create_milestone',
@@ -153,6 +153,16 @@ describe('MCP server', () => {
     // History is written by the command pipeline.
     const h = await call(token, 'get_card_history', { cardId: c.json.id });
     expect(h.json.items[0].changes).toEqual([{ kind: 'created' }]);
+    // A text edit keeps the text: the history flags it, get_card_version has the text and the diff.
+    await call(token, 'update_card', { cardId: c.json.id, content: '# Fix the jump\nIt is heavy.' });
+    const h2 = await call(token, 'get_card_history', { cardId: c.json.id });
+    expect(h2.json.items[0]).toMatchObject({ changes: [{ kind: 'content' }], hasText: true });
+    expect(h2.json.items[1].hasText).toBe(true); // the text before the first edit, on the 'created' row
+    const v = await call(token, 'get_card_version', { cardId: c.json.id, version: h2.json.items[0].version });
+    expect(v.json).toMatchObject({ content: '# Fix the jump\nIt is heavy.', changerId: owner, diff: '@@ -1 +1 @@\n # Fix the jump\n-It is floaty.\n+It is heavy.' });
+    expect((await call(token, 'get_card_version', { cardId: c.json.id, version: h2.json.items[1].version })).json).toMatchObject({ content: '# Fix the jump\nIt is floaty.', diff: null });
+    expect((await call(token, 'get_card_version', { cardId: c.json.id, version: 99 })).isError).toBe(true);
+    await call(token, 'update_card', { cardId: c.json.id, content: '# Fix the jump\nIt is floaty.' });
     // search_cards finds it by text.
     const s = await call(token, 'search_cards', { text: 'jump' });
     expect(s.json.items.map((x: any) => x.id)).toEqual([c.json.id]);
@@ -558,6 +568,7 @@ describe('MCP server', () => {
       const miss = await call(token, 'delete_cards', { cardIds: [a, 'nope'] });
       expect(miss.isError).toBe(true);
       expect(miss.json.error).toBe('not_found');
+      expect(miss.json.data).toEqual({ cardId: 'nope' }); // the refusal names the task
       expect(vis(a)).toBe('default');
 
       const seqB = (db.prepare('SELECT seq FROM cards WHERE id=?').get(b) as { seq: number }).seq;

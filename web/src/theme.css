@@ -482,6 +482,15 @@ h3.sub { font-size: 13px; font-weight: 700; letter-spacing: .1em; text-transform
 .history-time { margin-left: auto; font-size: 12px; }
 .history-detail { color: var(--dim); font-size: 13px; }
 .history-quote { color: var(--dim); font-size: 13px; border-left: 2px solid var(--line); padding-left: 8px; margin-top: 4px; white-space: pre-wrap; }
+.history-text { margin-top: 4px; display: grid; gap: 6px; justify-items: start; }
+.text-diff { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--raised2); font-size: 13px; max-height: 420px; overflow: auto; }
+.text-diff-hunk + .text-diff-hunk { border-top: 1px dashed var(--line); }
+.text-diff-line { display: flex; gap: 6px; padding: 1px 8px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); min-height: 1.4em; }
+.text-diff-sign { flex: 0 0 10px; color: var(--mute); }
+.text-diff-del { background: rgba(229, 72, 77, .10); color: var(--text); }
+.text-diff-add { background: rgba(63, 185, 80, .10); color: var(--text); }
+.text-diff del { background: rgba(229, 72, 77, .35); text-decoration: line-through; border-radius: 3px; }
+.text-diff ins { background: rgba(63, 185, 80, .35); text-decoration: none; border-radius: 3px; }
 
 /* ---------- card properties ---------- */
 :root { --prio-a: var(--accent); --prio-b: #e3b341; --prio-c: #7d8fa8; }

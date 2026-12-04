@@ -169,6 +169,16 @@ export function adoptAfterResize(nodes: BoardNode[], containerId: string): strin
   return inside.filter(n => !inners.some(i => i.id !== n.id && encloses(i.pos, n.pos))).map(n => n.id);
 }
 
+/**
+ * After a container was made smaller: its children that no longer fit inside, each with the container that now
+ * holds it (the smallest one around it, or null).
+ */
+export function releaseAfterResize(nodes: BoardNode[], containerId: string): { id: string; parent: string | null }[] {
+  const c = nodes.find(n => n.id === containerId);
+  if (!c) return [];
+  return nodes.filter(n => n.pos.parent === containerId && !encloses(c.pos, n.pos)).map(n => ({ id: n.id, parent: containerAt(nodes, n.pos, n.id) }));
+}
+
 const anchor = (r: Rect, side: Side): Point =>
   side === 'left' ? { x: r.x, y: r.y + r.h / 2 }
   : side === 'right' ? { x: r.x + r.w, y: r.y + r.h / 2 }

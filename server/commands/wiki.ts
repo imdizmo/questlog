@@ -820,7 +820,8 @@ export const wikiCommands: Record<string, Command> = {
       }
       const json = JSON.stringify(fields);
       if (Buffer.byteLength(json) > WIKI_LIMITS.entryFieldsBytes) throw new AppError(413, 'too_large', { maxBytes: WIKI_LIMITS.entryFieldsBytes });
-      const changes = entryChange(changed, { type: { from: card.entryTypeId, to: typeId }, key: { from: card.entryKey, to: key } });
+      const values = Object.fromEntries(changed.map((k) => [k, { from: old[k] ?? null, to: fields[k] ?? null }]));
+      const changes = entryChange(changed, { type: { from: card.entryTypeId, to: typeId }, key: { from: card.entryKey, to: key } }, values);
       if (!changes.length) return;
       // A new type: the entry's own layout takes that type's page, keeping the blocks that hold something.
       let layout = card.layout as EntryLayout | null;

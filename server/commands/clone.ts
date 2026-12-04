@@ -21,6 +21,7 @@ import { AppError } from '../errors';
 import { assertCan, type Actor } from '../permissions';
 import { runAction, toActor, type ChangeEvent, type Ctx } from '../dispatch';
 import { filePath, filesDirOf } from '../files';
+import { assetBlobPath, assetsDirOf } from '../assets';
 import { projectRow } from './rows';
 import { assertFeature, assertProjectSlots, uploadRoom } from '../billing';
 import { markMilestone } from './milestones';
@@ -47,6 +48,24 @@ const coverJson = (v: unknown): string | null => {
   try { return (JSON.parse(v) as { kind?: string } | null)?.kind === 'file' ? null : v; } catch { return null; }
 };
 
+/**
+ * An entry's own page for the copy: its type, linked entries and assets by their new ids. A block whose asset did
+ * not come along (its file is gone) comes out empty.
+ */
+const layoutJson = (v: unknown, types: Map<string, string>, cards: Map<string, string>, assets: Map<string, string>): string | null => {
+  if (typeof v !== 'string') return null;
+  try {
+    const l = JSON.parse(v) as { owner?: string; data?: Record<string, Record<string, unknown>> };
+    if (l.owner) l.owner = types.get(l.owner) ?? '';
+    for (const [id, d] of Object.entries(l.data ?? {})) {
+      if (d && typeof d.assetId === 'string') { if (assets.has(d.assetId)) d.assetId = assets.get(d.assetId); else delete l.data![id]; }
+      else if (d && Array.isArray(d.assetIds)) d.assetIds = d.assetIds.flatMap((a) => assets.get(a as string) ?? []);
+      else if (d && Array.isArray(d.cardIds)) d.cardIds = d.cardIds.flatMap((c) => cards.get(c as string) ?? []);
+    }
+    return JSON.stringify(l);
+  } catch { return null; }
+};
+
 export async function cloneProjects(db: Db, user: User | Actor, payload: unknown): Promise<{ payload: { projects: { id: string; name: string }[] }; actionId: string; events: ChangeEvent[] }> {
   const parsed = cloneSchema.safeParse(payload);
   if (!parsed.success) throw new AppError(400, 'invalid_payload');
@@ -65,16 +84,25 @@ export async function cloneProjects(db: Db, user: User | Actor, payload: unknown
   const dir = filesDirOf(db);
   const release = takeImportSlot();
   const copies = new Map<string, string>();
+  /** Asset pictures and models (blobs under <files>/assets): source blob id -> the copy's. */
+  const blobs = new Map<string, string>();
+  const assetsDir = assetsDirOf(db);
   const drop = async (newIds: Iterable<string>) => {
     if (!dir) return;
     for (const id of newIds) await unlink(filePath(dir, id)).catch(() => {});
+  };
+  const dropBlobs = async (newIds: Iterable<string>) => {
+    if (!assetsDir) return;
+    for (const id of newIds) await unlink(assetBlobPath(assetsDir, id)).catch(() => {});
   };
   try {
     if (dir) {
       const files = db.prepare(`SELECT f.id id, f.size size FROM files f JOIN cards c ON c.id=f.card_id JOIN decks d ON d.id=c.deck_id
           WHERE d.project_id IN (${ids}) AND c.visibility!='deleted'`).all(...projectIds) as { id: string; size: number }[];
+      const assetBlobs = (db.prepare(`SELECT picture_id p, picture_size ps, model_id m, model_size ms FROM assets WHERE project_id IN (${ids})`).all(...projectIds) as
+        { p: string | null; ps: number; m: string | null; ms: number }[]).flatMap((a) => [...(a.p ? [{ id: a.p, size: a.ps }] : []), ...(a.m ? [{ id: a.m, size: a.ms }] : [])]);
       // The copies must fit with room to spare, so a large clone can't fill the disk.
-      const bytes = files.reduce((t, f) => t + f.size, 0);
+      const bytes = files.reduce((t, f) => t + f.size, 0) + assetBlobs.reduce((t, f) => t + f.size, 0);
       assertStorageFor(db, bytes);
       if (bytes > 0) {
         const fs = await statfs(dir);
@@ -90,17 +118,27 @@ export async function cloneProjects(db: Db, user: User | Actor, payload: unknown
           if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e;
         }
       }
+      for (const { id } of assetBlobs) {
+        const copy = newId();
+        try {
+          await copyFile(assetBlobPath(assetsDir!, id), assetBlobPath(assetsDir!, copy), fsc.COPYFILE_EXCL);
+          blobs.set(id, copy);
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw e;
+        }
+      }
     }
     const used = new Set<string>();
     const r = runAction(db, actor, (ctx) => {
       assertCan(db, ctx.actor, 'account.manage');
       // Projects and uploads may have been added while the files were copied.
       assertProjectSlots(db, projectIds.length);
-      if (copies.size) {
-        const { n } = db.prepare(`SELECT COALESCE(SUM(size), 0) n FROM files WHERE id IN (${placeholders(copies.size)})`).get(...copies.keys()) as { n: number };
-        assertStorageFor(db, n);
+      if (copies.size || blobs.size) {
+        const { n } = copies.size ? db.prepare(`SELECT COALESCE(SUM(size), 0) n FROM files WHERE id IN (${placeholders(copies.size)})`).get(...copies.keys()) as { n: number } : { n: 0 };
+        const a = (db.prepare(`SELECT COALESCE(SUM(picture_size + model_size), 0) n FROM assets WHERE project_id IN (${ids})`).get(...projectIds) as { n: number }).n;
+        assertStorageFor(db, n + (blobs.size ? a : 0));
       }
-      const out = projectIds.map((pid) => cloneOne(ctx, pid, visibility, copies, used));
+      const out = projectIds.map((pid) => cloneOne(ctx, pid, visibility, copies, used, blobs));
       // Whole projects appeared: everyone reloads instead of receiving every row.
       ctx.events.length = 0;
       for (const p of out) {
@@ -110,9 +148,11 @@ export async function cloneProjects(db: Db, user: User | Actor, payload: unknown
       return out;
     });
     await drop([...copies].filter(([src]) => !used.has(src)).map(([, copy]) => copy));
+    await dropBlobs([...blobs].filter(([src]) => !used.has(src)).map(([, copy]) => copy));
     return { payload: { projects: r.result }, actionId: r.actionId, events: r.events };
   } catch (e) {
     await drop(copies.values());
+    await dropBlobs(blobs.values());
     throw e;
   } finally {
     release();
@@ -125,7 +165,7 @@ function assertStorageFor(db: Db, bytes: number): void {
   if (storageLeft !== null && bytes > storageLeft) throw new AppError(413, 'plan_limit', { limit: 'storage' });
 }
 
-function cloneOne(ctx: Ctx, srcId: string, visibility: 'full' | 'limited', copies: Map<string, string>, used: Set<string>): { id: string; name: string } {
+function cloneOne(ctx: Ctx, srcId: string, visibility: 'full' | 'limited', copies: Map<string, string>, used: Set<string>, blobs: Map<string, string>): { id: string; name: string } {
   const { db } = ctx;
   const stmts = new Map<string, ReturnType<Db['prepare']>>();
   /** INSERT of a row's columns (the cached statement per table and column set keeps thousands of rows cheap). */
@@ -186,6 +226,35 @@ function cloneOne(ctx: Ctx, srcId: string, visibility: 'full' | 'limited', copie
     if (j) insert('journeys', { ...j, id: newId(), deck_id: id });
   }
 
+  // Wiki: families, entry types and link kinds come along under new ids (keys stay, so templates, link kinds and
+  // references by key keep working). An uploaded type picture stays with the source, like covers.
+  const families = new Map<string, string>();
+  for (const f of db.prepare('SELECT * FROM entry_families WHERE project_id=?').all(srcId) as Row[]) {
+    families.set(f.id as string, newId());
+    insert('entry_families', { ...f, id: families.get(f.id as string), project_id: pid });
+  }
+  const types = new Map<string, string>();
+  const srcTypes = db.prepare('SELECT * FROM entry_types WHERE project_id=?').all(srcId) as Row[];
+  for (const t of srcTypes) types.set(t.id as string, newId());
+  for (const t of srcTypes) {
+    insert('entry_types', { ...t, id: types.get(t.id as string), project_id: pid, parent_type_id: null,
+      family_id: typeof t.family_id === 'string' ? families.get(t.family_id) ?? null : null, picture_json: coverJson(t.picture_json) });
+  }
+  for (const t of srcTypes) {
+    if (typeof t.parent_type_id === 'string' && types.has(t.parent_type_id)) db.prepare('UPDATE entry_types SET parent_type_id=? WHERE id=?').run(types.get(t.parent_type_id)!, types.get(t.id as string)!);
+  }
+  for (const k of db.prepare('SELECT * FROM link_kinds WHERE project_id=?').all(srcId) as Row[]) insert('link_kinds', { ...k, id: newId(), project_id: pid });
+
+  // Assets with their own copy of the picture and model. One whose file could not be copied (it is gone) stays behind.
+  const assets = new Map<string, string>();
+  for (const a of db.prepare('SELECT * FROM assets WHERE project_id=?').all(srcId) as Row[]) {
+    const [p, m] = [a.picture_id, a.model_id].map((b) => (typeof b === 'string' ? blobs.get(b) : null));
+    if (p === undefined || m === undefined) continue;
+    assets.set(a.id as string, newId());
+    insert('assets', { ...a, id: assets.get(a.id as string), project_id: pid, picture_id: p, model_id: m });
+    for (const b of [a.picture_id, a.model_id]) if (typeof b === 'string') used.add(b);
+  }
+
   // Cards: new ids and numbers first (parents may come later in seq order), then links.
   const cards = new Map<string, string>();
   const srcDecks = [...decks.keys()];
@@ -206,22 +275,29 @@ function cloneOne(ctx: Ctx, srcId: string, visibility: 'full' | 'limited', copie
         cover_file_id: typeof c.cover_file_id === 'string' ? copies.get(c.cover_file_id) ?? null : null,
         milestone_id: ms, milestone_zone_id: zoneFor(c.milestone_id, ms, c.milestone_zone_id),
         sprint_id: sprint, sprint_joined_at: sprint ? c.sprint_joined_at : null, carry_count: sprint ? c.carry_count : 0, snoozed_at: null,
-        // Entry types and the page tree belong to the source project and are not cloned: the copy is plain Lore.
-        entry_type_id: null, wiki_parent_id: null, layout_json: null,
+        entry_type_id: typeof c.entry_type_id === 'string' ? types.get(c.entry_type_id) ?? null : null, wiki_parent_id: null,
+        layout_json: layoutJson(c.layout_json, types, cards, assets),
       });
     }
   }
+  // Wiki links between two copied cards (entry to entry, and a task's "works on").
+  for (const l of rows('SELECT * FROM entry_links WHERE project_id=?', srcId)) {
+    const [from, to] = [cards.get(l.from_card_id as string), cards.get(l.to_card_id as string)];
+    if (from && to) insert('entry_links', { ...l, id: newId(), project_id: pid, from_card_id: from, to_card_id: to });
+  }
   const setParent = db.prepare('UPDATE cards SET parent_card_id=? WHERE id=?');
+  const setWikiParent = db.prepare('UPDATE cards SET wiki_parent_id=? WHERE id=?');
   for (const [old, id] of cards) {
-    const p = (db.prepare('SELECT parent_card_id p FROM cards WHERE id=?').get(old) as { p: string | null }).p;
+    const { p, w } = db.prepare('SELECT parent_card_id p, wiki_parent_id w FROM cards WHERE id=?').get(old) as { p: string | null; w: string | null };
     if (p && cards.has(p)) setParent.run(cards.get(p)!, id);
+    if (w && cards.has(w)) setWikiParent.run(cards.get(w)!, id);
     for (const d of rows('SELECT locking_card_id l FROM card_deps WHERE locked_card_id=?', old)) {
       if (cards.has(d.l as string)) insert('card_deps', { locked_card_id: id, locking_card_id: cards.get(d.l as string) });
     }
     for (const f of rows('SELECT * FROM files WHERE card_id=?', old)) {
       const copy = copies.get(f.id as string);
       if (!copy) continue;
-      insert('files', { ...f, id: copy, card_id: id });
+      insert('files', { ...f, id: copy, card_id: id, ...('asset_id' in f ? { asset_id: typeof f.asset_id === 'string' ? assets.get(f.asset_id) ?? null : null } : {}) });
       used.add(f.id as string);
     }
     for (const r of rows('SELECT * FROM resolvables WHERE card_id=?', old)) {
@@ -236,6 +312,7 @@ function cloneOne(ctx: Ctx, srcId: string, visibility: 'full' | 'limited', copie
     db.prepare('INSERT INTO card_subscriptions (user_id, card_id, created_at) SELECT user_id, ?, created_at FROM card_subscriptions WHERE card_id=?').run(id, old);
     // Finished entries only: a running timer belongs to the card someone is working on.
     for (const t of rows('SELECT * FROM time_segments WHERE card_id=? AND duration_ms IS NOT NULL', old)) insert('time_segments', { ...t, id: newId(), card_id: id });
+    db.prepare('INSERT INTO card_texts (card_id, version, changer_id, since, content) SELECT ?, version, changer_id, since, content FROM card_texts WHERE card_id=?').run(id, old);
     for (const h of rows('SELECT * FROM card_history WHERE card_id=?', old)) {
       const inSource = h.project_id === srcId;
       insert('card_history', {

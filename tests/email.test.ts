@@ -11,6 +11,7 @@ import { hashPassword, _resetLimiter } from '../server/auth';
 import { LiveHub } from '../server/live';
 import { runJob, runEmailDigests, runReportEmails, REPORT_EMAILS_PER_DAY } from '../server/jobs';
 import { cardCode } from '../shared/cards';
+import { pendingReportEmails } from '../server/reports';
 import {
   BACKOFF_MS, buildMessage, dueSlot, enqueueEmail, MAX_ATTEMPTS, OUTBOX_MAX, pruneOutbox, sendPendingEmails, smtpSend,
   unsubscribeUrl, type EmailConfig, type SmtpConfig,
@@ -432,6 +433,28 @@ describe('report done emails', () => {
     expect(mails[2].to_addr).toBe('player@x.io');
     expect(mails[2].subject).toBe(`W: your report ${codeOf(a3)} was resolved`);
     expect(mails[2].text).not.toContain(codeOf(a1));
+  });
+
+  it('reports waiting for tomorrow do not keep other addresses from being told; a stale sign-up link is not sent', async () => {
+    db.prepare("UPDATE users SET timezone='UTC' WHERE id=?").run(ownerId);
+    const a1 = await mkReport('Crash on load', 'player@x.io');
+    await ok('cards/update', { id: a1, status: 'done' });
+    job(runReportEmails, at('2026-11-16T08:01:00Z'));
+    // player@ was told today; their next resolved report waits. It is older in the line than other@'s.
+    const a2 = await mkReport('Typo', 'player@x.io');
+    const b1 = await mkReport('Sound glitch', 'other@x.io');
+    await ok('cards/update', { id: a2, status: 'done' });
+    await ok('cards/update', { id: b1, status: 'done' });
+    const start = at('2026-11-16T08:00:00Z');
+    expect(pendingReportEmails(db, 1).map((p) => p.cardId)).toEqual([a2]); // the line as it was read before
+    expect(pendingReportEmails(db, 1, start).map((p) => p.cardId)).toEqual([b1]);
+
+    const t0 = at('2026-11-16T09:00:00Z');
+    const id = enqueueEmail(db, { to: 'new@x.io', subject: 'Confirm', text: 'link: SECRET', kind: 'openDeckConfirm' }, t0)!;
+    await sendPendingEmails(db, { transport: 'log', smtp: null } as any, t0 + 25 * 3600e3);
+    const row = db.prepare('SELECT status, last_error, text FROM email_outbox WHERE id=?').get(id) as any;
+    expect(row).toMatchObject({ status: 'failed', last_error: 'not sent: its link had expired' });
+    expect(row.text).not.toContain('SECRET');
   });
 
   it('carries no reporter content: fixed text, the app name and task codes only', async () => {

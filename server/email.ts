@@ -34,6 +34,8 @@ export interface EmailKindInfo {
    * (emailStatus `link`), so a LAN install can still finish the flow by hand.
    */
   keepInLogMode?: boolean;
+  /** How long the email's link works: a row still unsent after this long is dropped instead of sent. */
+  ttlMs?: number;
 }
 /** What each email is for. New kinds (Open Deck updates, ...) are added here. */
 export const EMAIL_KINDS = {
@@ -45,7 +47,7 @@ export const EMAIL_KINDS = {
   /** Open Decks: the weekly upvote digest for workspace admins. */
   openDeckDigest: { label: 'Weekly upvote digests', unsubscribe: true },
   /** Open Decks: the link that finishes a visitor's sign-up (no account exists before it is used). */
-  openDeckConfirm: { label: 'Sign-up confirmations', unsubscribe: false, sensitive: true, keepInLogMode: true },
+  openDeckConfirm: { label: 'Sign-up confirmations', unsubscribe: false, sensitive: true, keepInLogMode: true, ttlMs: 24 * 3600e3 },
   /** Open Decks: told to an existing account's address when someone tries to sign up with it. */
   openDeckNotice: { label: 'Sign-up notices', unsubscribe: false },
 } as const satisfies Record<string, EmailKindInfo>;
@@ -177,6 +179,13 @@ export async function sendPendingEmails(db: Db, cfg: EmailConfig, now: number): 
   const out = { sent: 0, failed: 0, logged: 0 };
   pruneOutbox(db);
   if (isDisabled(db)) return out;
+  // An email whose link has run out meanwhile (the workspace was disabled, or sending kept failing) is not sent.
+  for (const [kind, info] of Object.entries(EMAIL_KINDS) as [string, EmailKindInfo][]) {
+    if (!info.ttlMs) continue;
+    for (const r of db.prepare("SELECT id FROM email_outbox WHERE status='pending' AND kind=? AND created_at < ?").all(kind, now - info.ttlMs) as { id: number }[]) {
+      finish(db, r.id, kind, "status='failed', last_error=?", ['not sent: its link had expired']);
+    }
+  }
   if (cfg.transport === 'log' || !cfg.smtp) {
     const rows = db.prepare(`SELECT id, kind FROM email_outbox WHERE status='pending' ORDER BY id LIMIT ${LOG_BATCH}`).all() as { id: number; kind: string }[];
     for (const r of rows) finish(db, r.id, r.kind, "status='log', last_error=?", [LOG_MODE_NOTE], true);

@@ -3,6 +3,50 @@
 What changed in each Questlog release. The release workflow publishes the section for a tag as that release's notes,
 so add a section here before tagging. When releasing, rename `[Unreleased]` to the version and date; the release job fails if the section is missing.
 
+## [0.5.3] - 2026-12-04
+
+### Text history
+- Questlog now keeps the text of a task or lore entry each time it is edited. In the History tab, "Edited text" and
+  "Renamed" have **Show changes**: the lines that changed, with the removed and added words marked, who and when as
+  before. **Restore the text before this edit** brings the earlier text back (as a new edit, so nothing is lost).
+- Saves by one person within five minutes count as one version. A task keeps its newest 100 versions.
+- Edits made before this release show no changes: their text was never stored and cannot be recovered. The first
+  edit after updating keeps the text it started from.
+- MCP: `get_card_history` marks the versions whose text is kept (`hasText`), and the new `get_card_version` returns
+  that version's text and a line diff against the version before. To restore, send the text to `update_card`.
+- Lore fields too: "Lore fields changed" has **Show changes** with each field's value before and after, and
+  **Restore the value before this edit**. A change larger than about 32,000 characters names its fields only.
+- MCP `get_card_version` returns any history version in full, including lore field values before and after
+  (`changes[].values`), also where `get_card_history` had to shorten a long change.
+
+### Copying a project keeps its wiki
+- A copied project now has the source's entry types (with their families, parent types, fields, pages and
+  templates), link kinds, each entry's type, place in the page tree and own page, and the links between its entries
+  and from tasks to entries. Before, copied entries came out as plain Lore.
+- Assets come along too, each with its own copy of the picture and model, so picture, gallery, model and map
+  blocks keep showing them. Not copied, as before: uploaded type pictures.
+
+### Game data export no longer freezes the app
+- The wiki's game data export now runs beside the server instead of inside it: on a large wiki everyone keeps
+  working while it is written (before, the app waited up to about 8 seconds). Exports run one at a time.
+
+### Fixes
+- Messages at the bottom right (such as "Settings saved" or an error) showed behind an open dialog or the workspace
+  menu. They now show on top of it and can be clicked there.
+- Boards: Backspace or Delete with the focus on a board button (zoom, the Add toolbar, a colour) deleted the selected
+  node. It no longer does.
+- The keyboard shortcuts list (`?`) now includes the wiki graph's keys.
+- Boards: holding an arrow key to move or resize a node no longer skips steps.
+- Boards: undoing "I placed this" no longer removes a node or line that someone else has changed since; it stays,
+  with their change.
+- Boards: a container made smaller lets go of the nodes that no longer fit inside it (not on a project board, where
+  a list's frame always holds the list's tasks).
+- Report emails: resolved reports waiting for the next day's email could keep other reporters from being told when
+  many were waiting. Everyone due is now told.
+- A sign-up confirmation email that could not be sent for a day (the workspace was disabled, or the mail server kept
+  failing) is dropped instead of going out with a link that no longer works.
+- MCP `delete_cards`: when a task cannot be found or deleted, the error names it (`cardId`).
+
 ## [0.5.2] - 2026-12-04
 
 ### Fixes

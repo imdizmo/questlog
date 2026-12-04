@@ -3,6 +3,7 @@ import { AppError } from './errors';
 import { can, visibleProjectIds } from './permissions';
 import { ACTIVITY_FILTERS, filtersOf, mergeProperties, type ActivityFilter, type ActivityItem } from '../shared/activity';
 import type { HistoryChange, User } from '../shared/types';
+import { lightChanges } from './history';
 
 export const PAGE = 50;
 const CHUNK = 200;
@@ -42,7 +43,7 @@ function planChunk(db: Db, sc: { col: 'milestone' | 'sprint'; id: string; visibl
      WHERE ${stamp} = ? AND cd.project_id IN (SELECT value FROM json_each(?)) AND c.visibility != 'deleted' ${hist.sql}
      ORDER BY h.at DESC, ('h:' || h.card_id || ':' || h.version) DESC LIMIT ${CHUNK}`).all(sc.id, sc.visibleJson, ...hist.args) as any[]) {
     out.push({ id: `h:${r.card_id}:${r.version}`, at: r.at, actorId: r.changer_id, cardId: r.card_id, deckId: r.deck_id, projectId: r.project_id,
-      kind: 'history', changes: JSON.parse(r.changes_json) as HistoryChange[] });
+      kind: 'history', changes: lightChanges(JSON.parse(r.changes_json) as HistoryChange[]) });
   }
   for (const r of db.prepare(
     `SELECT e.id, e.author_id, e.content, e.created_at, c.id card_id, c.deck_id, d.project_id
@@ -71,7 +72,7 @@ function chunk(db: Db, sc: Scope, cur: { at: number; id: string } | null): Activ
      WHERE ${histCol} = ? AND cd.project_id = ? AND c.visibility != 'deleted' ${hist.sql}
      ORDER BY h.at DESC, ('h:' || h.card_id || ':' || h.version) DESC LIMIT ${CHUNK}`).all(scopeId, projectId, ...hist.args) as any[]) {
     out.push({ id: `h:${r.card_id}:${r.version}`, at: r.at, actorId: r.changer_id, cardId: r.card_id, deckId: r.deck_id, projectId: r.project_id,
-      kind: 'history', changes: JSON.parse(r.changes_json) as HistoryChange[] });
+      kind: 'history', changes: lightChanges(JSON.parse(r.changes_json) as HistoryChange[]) });
   }
   const cardDeckCol = scopeCol === 'deck' ? 'c.deck_id' : 'd.project_id';
   for (const r of db.prepare(

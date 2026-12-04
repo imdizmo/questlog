@@ -17,7 +17,9 @@ export default defineConfig({
   },
   // The fake language pack (prefixes "[it] " / "[en] ") lets e2e/translate.spec.ts switch Translation on.
   webServer: {
-    command: `pnpm build && env -u STRIPE_SECRET_KEY -u STRIPE_WEBHOOK_SECRET -u EMAIL_TRANSPORT JT_DB=${E2E_DB} JT_TRANSLATE_PACK=tests/fixtures/translate-pack PORT=${PORT} pnpm start`,
+    // The old database goes here, before the server opens it (globalSetup runs after the server has started; a
+    // database deleted under a running server leaves it on a file no second connection can open).
+    command: `rm -f ${E2E_DB} ${E2E_DB}-wal ${E2E_DB}-shm && pnpm build && env -u STRIPE_SECRET_KEY -u STRIPE_WEBHOOK_SECRET -u EMAIL_TRANSPORT JT_DB=${E2E_DB} JT_TRANSLATE_PACK=tests/fixtures/translate-pack PORT=${PORT} pnpm start`,
     url: `http://localhost:${PORT}/api/status`,
     reuseExistingServer: false,
     timeout: 120_000,

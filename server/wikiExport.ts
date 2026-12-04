@@ -32,6 +32,9 @@
  * (within the bytes cap) and samples until written; expression trees are held only for the rules while checking (capped by
  * BALANCE_LIMITS.ruleChars) and rebuilt per item when written.
  */
+import { DatabaseSync } from 'node:sqlite';
+import { closeSync, openSync, writeSync } from 'node:fs';
+import { parentPort, Worker } from 'node:worker_threads';
 import type { Db } from './db';
 import { AppError } from './errors';
 import { fieldsOf, isTypeOrChild, refContext, runChecks, validateValue, WORKS_ON, type ChecksResult, type RefContext, type WikiData } from '../shared/wiki';
@@ -286,4 +289,68 @@ function writeBalance(b: BalanceResult, out: (chunk: string) => void): void {
     })),
     end: formulaOut(s.value.end), cap: s.value.cap, measures: s.value.measures.map(namedOut),
   }));
+}
+
+// ---- writing an export to a file, here or in a worker thread ----
+
+export interface ExportDone { wrote: number; checks: ChecksResult }
+interface ExportJob { dbPath: string; projectId: string; opts: ExportOptions; outPath: string }
+
+/** Writes the export to `fd` in 64 KB pieces, so memory stays bounded however big the project. */
+export function exportToFd(db: Db, projectId: string, opts: ExportOptions, fd: number): ExportDone {
+  let wrote = 0, size = 0;
+  let buf: string[] = [];
+  const flush = () => {
+    const b = Buffer.from(buf.join(''));
+    for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
+    wrote += b.length;
+    buf = [];
+    size = 0;
+  };
+  const checks = writeWikiExport(db, projectId, opts, (chunk) => {
+    buf.push(chunk);
+    size += chunk.length;
+    if (size >= 64 * 1024) flush();
+  });
+  flush();
+  return { wrote, checks };
+}
+
+/** The worker thread's side (server/main.ts): its own read-only connection, the result or the refusal posted back. */
+export function runExportWorker(job: ExportJob): void {
+  let fd: number | null = null;
+  try {
+    const db = new DatabaseSync(job.dbPath, { readOnly: true });
+    fd = openSync(job.outPath, 'r+');
+    const done = exportToFd(db, job.projectId, job.opts, fd);
+    db.close();
+    parentPort!.postMessage({ ok: true, ...done });
+  } catch (e) {
+    parentPort!.postMessage(e instanceof AppError ? { ok: false, status: e.status, code: e.code, data: e.data } : { ok: false, message: String((e as Error)?.message ?? e) });
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+// One export at a time: each may hold EXPORT_LIMITS.maxBytes of a project in memory while it runs.
+let exportTail: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs the export in a worker thread started from `entry` (the server's own entry file), into the existing file
+ * `outPath`, so the server keeps answering meanwhile. Rejects with the export's AppError, or a plain Error when
+ * the thread could not do the work.
+ */
+export function exportInWorker(entry: URL, job: ExportJob): Promise<ExportDone> {
+  const run = () => new Promise<ExportDone>((resolve, reject) => {
+    const w = new Worker(entry, { workerData: { wikiExport: job }, resourceLimits: { maxOldGenerationSizeMb: 1024 } });
+    let settled = false;
+    const end = (fn: () => void) => { if (!settled) { settled = true; fn(); void w.terminate(); } };
+    w.once('message', (m: { ok: true; wrote: number; checks: ChecksResult } | { ok: false; status?: number; code?: string; data?: unknown; message?: string }) =>
+      end(() => (m.ok ? resolve({ wrote: m.wrote, checks: m.checks }) : reject(m.status && m.code ? new AppError(m.status, m.code, m.data) : new Error(m.message ?? 'export failed')))));
+    w.once('error', (e) => end(() => reject(e)));
+    w.once('exit', (code) => end(() => reject(new Error(`export thread stopped (${code})`))));
+  });
+  const p = exportTail.then(run, run);
+  exportTail = p.catch(() => undefined);
+  return p;
 }

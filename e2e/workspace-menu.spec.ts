@@ -151,6 +151,11 @@ test('a setting saved from the menu persists', async ({ page }) => {
   await page.screenshot({ path: `${SHOTS}/menu-unsaved.png`, animations: 'disabled' });
   await menu(page).getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByRole('status').getByText('Settings saved')).toBeVisible();
+  // The toast shows above the open menu (a modal dialog), not behind it.
+  expect(await page.getByRole('status').getByText('Settings saved').evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+  })).toBe(true);
   await expect(menu(page).getByRole('button', { name: 'Save changes' })).toHaveCount(0);
 
   await page.reload();

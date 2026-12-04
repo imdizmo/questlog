@@ -3,11 +3,12 @@ import cookie from '@fastify/cookie';
 import websocket from '@fastify/websocket';
 import fastifyStatic from '@fastify/static';
 import { DOCS_CSP, registerDocsRoutes } from './docs';
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, ftruncateSync, unlinkSync } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { toCamel, type Db } from './db';
 import { AppError } from './errors';
+import { lightChanges, textAt } from './history';
 import { prefsOf, putPref } from './prefs';
 import { MAX_PREF_BYTES } from '../shared/prefs';
 import { acceptInvite, confirmPassword, createSession, login, logout, now, sessionUser, sessionVia, setupWorkspace } from './auth';
@@ -20,7 +21,7 @@ import { bearerOf, tokenActor, TokenRateLimiter } from './tokens';
 import { CARD_SELECT, userRow } from './commands/rows';
 import { buildSnapshot, cardReachSql } from './snapshot';
 import { runQuery } from './query';
-import { writeWikiExport } from './wikiExport';
+import { exportInWorker, exportToFd, type ExportDone } from './wikiExport';
 import { keyFromName } from '../shared/wiki';
 import { titleOf } from '../shared/cards';
 import { workspaceKind } from '../shared/workspaceKind';
@@ -62,6 +63,8 @@ import pkg from '../package.json' with { type: 'json' };
 
 export interface AppOptions {
   db: Db;
+  /** The server's entry file: game data exports then run in a worker thread started from it (server/main.ts). */
+  exportWorker?: URL;
   webRoot?: string;
   /** Allowed Host values ("host[:port]"). Default: derived from this machine + `port`, plus env JT_HOSTS. */
   hosts?: string[];
@@ -601,7 +604,18 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   app.get('/api/cards/:id/history', async (req) => {
     const user = needUser(req);
     const { card } = visibleCard(user, 'id=?', (req.params as { id: string }).id);
-    return (db.prepare('SELECT * FROM card_history WHERE card_id=? ORDER BY version DESC').all(card.id) as any[]).map((r) => toCamel<any>(r));
+    return (db.prepare('SELECT h.*, EXISTS(SELECT 1 FROM card_texts t WHERE t.card_id=h.card_id AND t.version=h.version) has_text FROM card_history h WHERE h.card_id=? ORDER BY h.version DESC')
+      .all(card.id) as any[]).map((r) => { const h = toCamel<any>(r); return { ...h, changes: lightChanges(h.changes), hasText: !!r.has_text }; });
+  });
+
+  /** One history version in full: its changes with the kept field values, and the kept text with the text before it. */
+  app.get('/api/cards/:id/history/:version', async (req) => {
+    const p = req.params as { id: string; version: string };
+    const { card } = visibleCard(needUser(req), 'id=?', p.id);
+    const h = db.prepare('SELECT changes_json j FROM card_history WHERE card_id=? AND version=?').get(card.id, Number(p.version)) as { j: string } | undefined;
+    if (!h) throw new AppError(404, 'not_found');
+    const t = textAt(db, card.id, Number(p.version));
+    return { changes: JSON.parse(h.j), text: t && { content: t.content, before: t.before } };
   });
 
   /** All-time tracked time of a card (running timers count up to now, capped) and its newest 200 segments. */
@@ -643,8 +657,8 @@ export function buildApp(opts: AppOptions): FastifyInstance {
   registerLibraryRoutes(app, { needUser, version: VERSION, library: opts.library, timeouts: opts.libraryTimeouts });
 
   // ---- game wiki export (server/wikiExport.ts): session or token (read scope suffices), as /api/query ----
-  // Written to an unlinked scratch file in the files directory, then streamed from it: memory stays bounded however big
-  // the project. A crash between open and unlink leaves a `.tmp-` file, which sweepFilesDir removes at startup.
+  // Written to a scratch file in the files directory, unlinked and then streamed from it: memory stays bounded however
+  // big the project. A crash before the unlink leaves a `.tmp-` file, which sweepFilesDir removes at startup.
   app.get('/api/wiki/:projectId/export', async (req, reply) => {
     const actor = resolveActor(req);
     const { projectId } = req.params as { projectId: string };
@@ -654,33 +668,37 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     mkdirSync(filesDir, { recursive: true });
     const path = join(filesDir, `.tmp-export-${randomUUID()}.json`);
     const fd = openSync(path, 'w+');
-    try { unlinkSync(path); } catch (e) { closeSync(fd); throw e; }
+    // Unlinked once written (the worker thread opens it by name); this handle then streams it.
+    const unlinkQuiet = () => { try { unlinkSync(path); } catch { /* sweepFilesDir removes it at startup */ } };
     let wrote = 0;
     try {
-      let buf: string[] = [];
-      let size = 0;
-      const flush = () => {
-        const b = Buffer.from(buf.join(''));
-        for (let off = 0; off < b.length; ) off += writeSync(fd, b, off);
-        wrote += b.length;
-        buf = [];
-        size = 0;
-      };
-      const checks = writeWikiExport(db, projectId, { strict: flag(q.strict), includePages: flag(q.includePages) }, (chunk) => {
-        buf.push(chunk);
-        size += chunk.length;
-        if (size >= 64 * 1024) flush();
-      });
-      flush();
+      const eopts = { strict: flag(q.strict), includePages: flag(q.includePages) };
+      // In a worker thread when the server was started with one (server/serve.ts) and the database is a file, so
+      // the app keeps answering during a large export; a thread that cannot start falls back to doing it here.
+      const dbPath = opts.exportWorker ? db.location() : null;
+      let done: ExportDone | null = null;
+      if (opts.exportWorker && dbPath) {
+        try { done = await exportInWorker(opts.exportWorker, { dbPath, projectId, opts: eopts, outPath: path }); } catch (e) {
+          if (e instanceof AppError) throw e;
+          console.error('[jt] export thread failed, exporting on the main thread:', String((e as Error)?.message ?? e));
+          ftruncateSync(fd, 0);
+        }
+      }
+      done ??= exportToFd(db, projectId, eopts, fd);
+      wrote = done.wrote;
+      const checks = done.checks;
       if (flag(q.strict) && checks.total > 0) {
         closeSync(fd);
+        unlinkQuiet();
         const cut = checks.total > checks.checks.length ? { checksTotal: checks.total, checksTruncated: true } : {};
         return reply.code(422).send({ error: 'checks_failed', checks: checks.checks, ...cut });
       }
     } catch (e) {
       closeSync(fd);
+      unlinkQuiet();
       throw e;
     }
+    unlinkQuiet();
     const name = (db.prepare('SELECT name FROM projects WHERE id=?').get(projectId) as { name: string }).name;
     return reply
       .header('content-type', 'application/json; charset=utf-8')

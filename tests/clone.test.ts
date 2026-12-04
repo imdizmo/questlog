@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, newId, type Db } from '../server/db';
@@ -133,13 +133,51 @@ describe('clone/projects', () => {
     expect(one('SELECT COUNT(*) n FROM hand_cards WHERE card_id=?', hero).n).toBe(1);
   });
 
-  it('a cloned wiki entry is plain Lore: no type or wiki parent from the source project', async () => {
-    const { hero } = await seed();
-    const t = (await ok('wiki/createType', { projectId: pid, name: 'Item' })).id as string;
-    db.prepare("UPDATE cards SET entry_type_id=?, entry_key='hero', fields_json='{\"a\":1}' WHERE id=?").run(t, hero);
+  it('a cloned project keeps its wiki and assets: families, types, link kinds, entry types, parents, pages, links and assets, under new ids', async () => {
+    const { hero, sub } = await seed();
+    const fam = newId();
+    db.prepare("INSERT INTO entry_families (id, project_id, name, color, created_at, updated_at) VALUES (?,?,'Things','red',0,0)").run(fam, pid);
+    const base = (await ok('wiki/createType', { projectId: pid, name: 'Thing' })).id as string;
+    const t = (await ok('wiki/createType', { projectId: pid, name: 'Item', parentTypeId: base })).id as string;
+    db.prepare('UPDATE entry_types SET family_id=?, picture_json=? WHERE id=?').run(fam, '{"kind":"file","fileId":"x"}', base);
+    await ok('wiki/createLinkKind', { projectId: pid, label: 'drops', reverseLabel: 'dropped by', fromTypes: [], toTypes: [] });
+    // An asset with its picture on disk, and one whose file is gone.
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    writeFileSync(join(dir, 'assets', 'blob-1'), 'PICTURE');
+    const mkAsset = (id: string, blob: string) => db.prepare(`INSERT INTO assets (id, project_id, title, kind, source, picture_id, picture_mime, picture_size, created_at, updated_at)
+      VALUES (?,?,?,'picture','uploaded',?,'image/png',7,0,0)`).run(id, pid, id, blob);
+    mkAsset('asset-1', 'blob-1');
+    mkAsset('asset-lost', 'blob-lost');
+    const layout = { version: 1, owner: t, blocks: [], data: { a: { assetId: 'asset-1' }, a2: { assetId: 'asset-lost' }, g: { assetIds: ['asset-lost', 'asset-1'] }, b: { cardIds: [sub, 'gone'] }, c: { rows: [1] } } };
+    db.prepare("UPDATE cards SET entry_type_id=?, entry_key='hero', fields_json='{\"a\":1}', layout_json=? WHERE id=?").run(t, JSON.stringify(layout), hero);
+    db.prepare('UPDATE cards SET wiki_parent_id=? WHERE id=?').run(hero, sub);
+    db.prepare("INSERT INTO entry_links (id, project_id, kind_key, from_card_id, to_card_id, created_at) VALUES (?,?,'drops',?,?,0)").run(newId(), pid, hero, sub);
     const cid = (await ok('clone/projects', { projectIds: [pid], visibility: 'limited' })).projects[0].id as string;
     const h = cardsOf(cid).find((c) => c.content.includes('Hero'))!;
-    expect(h).toMatchObject({ entry_type_id: null, wiki_parent_id: null, entry_key: 'hero', fields_json: '{"a":1}' });
+    const s2 = cardsOf(cid).find((c) => c.id !== h.id)!;
+    const types = all('SELECT * FROM entry_types WHERE project_id=?', cid);
+    const item = types.find((x) => x.name === 'Item')!, thing = types.find((x) => x.name === 'Thing')!;
+    expect(types).toHaveLength(2);
+    expect(item.id).not.toBe(t);
+    expect(item.parent_type_id).toBe(thing.id);
+    const f2 = one('SELECT id FROM entry_families WHERE project_id=?', cid).id;
+    expect(thing).toMatchObject({ family_id: f2, picture_json: null }); // an uploaded picture stays with the source
+    expect(f2).not.toBe(fam);
+    expect(all('SELECT key FROM link_kinds WHERE project_id=?', cid)).toHaveLength(1);
+    expect(h).toMatchObject({ entry_type_id: item.id, entry_key: 'hero', fields_json: '{"a":1}' });
+    // The asset came along with its own copy of the picture; the one without a file stayed behind.
+    const copied = all('SELECT * FROM assets WHERE project_id=?', cid);
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toMatchObject({ title: 'asset-1', picture_size: 7 });
+    expect(copied[0].picture_id).not.toBe('blob-1');
+    expect(readFileSync(join(dir, 'assets', copied[0].picture_id), 'utf8')).toBe('PICTURE');
+    expect(readdirSync(join(dir, 'assets'))).toHaveLength(2);
+    expect(JSON.parse(h.layout_json)).toEqual({ version: 1, owner: item.id, blocks: [], data: { a: { assetId: copied[0].id }, g: { assetIds: [copied[0].id] }, b: { cardIds: [s2.id] }, c: { rows: [1] } } });
+    expect(s2.wiki_parent_id).toBe(h.id);
+    expect(all('SELECT from_card_id f, to_card_id t FROM entry_links WHERE project_id=?', cid)).toEqual([{ f: h.id, t: s2.id }]);
+    // The source keeps its own.
+    expect(one('SELECT entry_type_id e FROM cards WHERE id=?', hero).e).toBe(t);
+    expect(all('SELECT id FROM entry_links WHERE project_id=?', pid)).toHaveLength(1);
   });
 
   it('a milestone with another colour is not merged in', async () => {

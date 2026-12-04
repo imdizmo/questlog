@@ -239,7 +239,7 @@ export function runReportEmails(ctx: Ctx, now: number): void {
   if (!dueSlot(zone, now, 'daily')) return;
   const start = slotStart(zone, now);
   const byAddr = new Map<string, string[]>();
-  for (const p of pendingReportEmails(db)) {
+  for (const p of pendingReportEmails(db, 500, start)) {
     const k = p.email.trim().toLowerCase();
     byAddr.set(k, [...(byAddr.get(k) ?? []), p.cardId]);
   }

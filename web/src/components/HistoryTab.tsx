@@ -12,6 +12,8 @@ import { AddTimeForm } from './AddTimeForm';
 import { useCardTime } from '../timeTracking';
 import { trackingOn } from '../timeTracking';
 import { titleNow } from '../translate';
+import { diffHunks, diffWords, type DiffOp } from '../../../shared/diff';
+import { queueContentSave } from '../contentSave';
 
 interface Names {
   users: Map<string, User>;
@@ -98,7 +100,7 @@ export function describeChange(c: HistoryChange, n: Names): { label: string; det
 }
 
 /** Card history, newest first. Reloads whenever the card's version moves. */
-export function HistoryTab({ cardId, version, users, decks, cards, priorityLabels }: { cardId: string; version: number } & Names) {
+export function HistoryTab({ cardId, version, users, decks, cards, priorityLabels, editable }: { cardId: string; version: number; editable?: boolean } & Names) {
   const [rows, setRows] = useState<CardHistory[] | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -124,11 +126,94 @@ export function HistoryTab({ cardId, version, users, decks, cards, priorityLabel
             </div>
             {d.href && <p className="history-detail"><a href={d.href} target="_blank" rel="noopener noreferrer">View commit</a></p>}
             {d.detail && <p className={c.quote ? 'history-quote' : 'history-detail'}>{d.detail}</p>}
+            {((row.hasText && (c.kind === 'content' || c.kind === 'title')) || (c.kind === 'entry' && c.hasValues)) && <VersionChange cardId={cardId} version={row.version} editable={!!editable} />}
           </li>
         );
       }))}
     </ol>
     </>
+  );
+}
+
+/** One del/add pair of lines with the changed words marked; other lines whole. */
+function hunkRows(ops: DiffOp[]): { op: DiffOp['op']; parts: DiffOp[] }[] {
+  const out: { op: DiffOp['op']; parts: DiffOp[] }[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const [o, next] = [ops[i], ops[i + 1]];
+    const single = o.op === 'del' && next?.op === 'add' && ops[i - 1]?.op !== 'del' && ops[i + 2]?.op !== 'add';
+    if (single) {
+      const w = diffWords(o.text, next.text);
+      out.push({ op: 'del', parts: w.filter((x) => x.op !== 'add') }, { op: 'add', parts: w.filter((x) => x.op !== 'del') });
+      i++;
+    } else out.push({ op: o.op, parts: [{ op: 'same', text: o.text }] });
+  }
+  return out;
+}
+
+/** The changed lines of two texts, with a few unchanged lines around them. */
+function DiffView({ before, after }: { before: string; after: string }) {
+  const hunks = diffHunks(before, after);
+  if (hunks.length === 0) return <p className="muted">Same as before.</p>;
+  return (
+    <div className="text-diff" data-testid="text-diff">
+      {hunks.map((h, i) => (
+        <div key={i} className="text-diff-hunk">
+          {hunkRows(h.ops).map((r, j) => (
+            <div key={j} className={`text-diff-line text-diff-${r.op}`}>
+              <span className="text-diff-sign" aria-hidden="true">{r.op === 'del' ? '−' : r.op === 'add' ? '+' : ''}</span>
+              <span className="sr-only">{r.op === 'del' ? 'Removed: ' : r.op === 'add' ? 'Added: ' : ''}</span>
+              <span>{r.parts.map((p, k) => (p.op === 'same' ? p.text : r.op === 'del' ? <del key={k}>{p.text}</del> : <ins key={k}>{p.text}</ins>))}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A field value as text to compare: text as written, anything else as indented JSON, none as empty. */
+const valueText = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+
+/**
+ * "Show changes" of one history version: for a text edit the diff against the text before it, for a lore field edit
+ * each field's value before and after; and bringing the earlier text or value back.
+ */
+function VersionChange({ cardId, version, editable }: { cardId: string; version: number; editable: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [full, setFull] = useState<Awaited<ReturnType<typeof api.historyVersion>> | null>(null);
+  const [failed, setFailed] = useState(false);
+  const toggle = () => {
+    setOpen(!open);
+    if (!open && !full) api.historyVersion(cardId, version).then(setFull, () => setFailed(true));
+  };
+  const text = full?.text;
+  const values = Object.entries(full?.changes.find((c) => c.kind === 'entry')?.values ?? {});
+  return (
+    <div className="history-text">
+      <button type="button" className="btn btn-sm btn-ghost" aria-expanded={open} onClick={toggle}>{open ? 'Hide changes' : 'Show changes'}</button>
+      {open && failed && <p className="muted">Couldn't load this version.</p>}
+      {open && text && (
+        <>
+          {text.before === null ? <p className="muted">The text before this edit was not kept.</p> : <DiffView before={text.before} after={text.content} />}
+          {editable && text.before !== null && text.before !== text.content && (
+            <button type="button" className="btn btn-sm" onClick={() => { const old = text.before!; void queueContentSave(cardId, (cur) => (cur.content === old ? null : { content: old, contentVersion: cur.contentVersion })).catch(() => {}); }}>
+              Restore the text before this edit
+            </button>
+          )}
+        </>
+      )}
+      {open && values.map(([key, v]) => (
+        <section key={key} className="history-text" aria-label={`Field ${key}`}>
+          <p className="history-detail">{key}</p>
+          <DiffView before={valueText(v.from)} after={valueText(v.to)} />
+          {editable && (
+            <button type="button" className="btn btn-sm" onClick={() => void dispatch('wiki', 'setEntry', { cardId, fields: { [key]: v.from ?? null } }).catch(() => {})}>
+              Restore the value before this edit
+            </button>
+          )}
+        </section>
+      ))}
+    </div>
   );
 }
 

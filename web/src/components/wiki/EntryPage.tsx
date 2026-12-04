@@ -150,7 +150,7 @@ function EntryTabs({ card, editable }: { card: Card; editable: boolean }) {
       </div>
       <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${tab}`} className="tab-panel" tabIndex={0}>
         {tab === 'history'
-          ? <HistoryTab cardId={card.id} version={card.version} users={s.users} decks={s.decks} cards={s.cards} priorityLabels={settingsOf(s).priorityLabels} />
+          ? <HistoryTab cardId={card.id} version={card.version} users={s.users} decks={s.decks} cards={s.cards} priorityLabels={settingsOf(s).priorityLabels} editable={editable} />
           : <AttachmentsTab card={card} editable={editable} />}
       </div>
     </div>

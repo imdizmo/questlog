@@ -1,6 +1,6 @@
 import { store } from './store';
 import type { ActivityItem } from '../../shared/activity';
-import type { Card, CardHistory, Deck, OrgRole, Reaction, Resolvable, ResolvableEntry, TimeSegment } from '../../shared/types';
+import type { Card, CardHistory, Deck, HistoryChange, OrgRole, Reaction, Resolvable, ResolvableEntry, TimeSegment } from '../../shared/types';
 
 /** An active invite link as admins see it; the token itself is only known when it is created. */
 export interface InviteInfo { tokenHash: string; role: Exclude<OrgRole, 'owner'>; projectIds: string[]; expiresAt: number; createdBy: string }
@@ -167,6 +167,8 @@ export const api = {
   /** All-time tracked time of a card and its newest 200 segments. */
   cardTime: (cardId: string) => request<{ totalMs: number; segments: TimeSegment[] }>('GET', `/api/cards/${encodeURIComponent(cardId)}/time`),
   history: (cardId: string) => request<CardHistory[]>('GET', `/api/cards/${encodeURIComponent(cardId)}/history`),
+  /** One history version in full: changes with the kept field values, and the kept text with the text before it (null: none older). */
+  historyVersion: (cardId: string, version: number) => request<{ changes: HistoryChange[]; text: { content: string; before: string | null } | null }>('GET', `/api/cards/${encodeURIComponent(cardId)}/history/${version}`),
   /** MCP tool calls today and connections (admins: everyone's, others: their own). */
   mcpUsage: () => request<{ toolCallsToday: number; connections: McpConnection[] }>('GET', '/api/mcp/usage'),
   /** The workspace's last invoices (Billing tab; owners and admins, billing mode 'stripe'). No toast on failure. */

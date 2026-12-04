@@ -18,7 +18,7 @@ test('import a Trello board export from the settings page', async ({ page }) => 
   await expect(settings.getByRole('alert')).toHaveText('Choose the project to import into.');
   await settings.getByRole('combobox', { name: 'Import into project' }).selectOption({ label: name });
   await button.click();
-  await expect(settings.getByRole('status')).toHaveText('Imported 3 tasks into 2 new lists.');
+  await expect(settings.getByTestId('workspace-menu-pane').getByRole('status')).toHaveText('Imported 3 tasks into 2 new lists.'); // in the pane: the toast region is a status too
 
   const snap = await snapshot(page);
   const decks = snap.decks.filter((d: any) => d.projectId === project.id);

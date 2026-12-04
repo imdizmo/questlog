@@ -80,9 +80,13 @@ export interface ReportRouteDeps {
 }
 
 /** Cards whose reporter left an address, are done, and haven't been told yet (Phase 8's daily email reads these). */
-export function pendingReportEmails(db: Db, limit = 500): { cardId: string; email: string }[] {
+export function pendingReportEmails(db: Db, limit = 500, toldSince: number | null = null): { cardId: string; email: string }[] {
+  // `toldSince`: addresses already written to since then wait (one email a day); left out here, so that a long line
+  // of waiting reports cannot fill the limit and keep everyone behind it from being told.
+  const waiting = toldSince === null ? '' : 'AND NOT EXISTS (SELECT 1 FROM report_emails x WHERE x.email = e.email COLLATE NOCASE AND x.notified_at >= ?)';
   return (db.prepare(`SELECT e.card_id, e.email FROM report_emails e JOIN cards c ON c.id=e.card_id
-      WHERE e.notified_at IS NULL AND c.status='done' AND c.visibility!='deleted' ORDER BY c.done_at, c.id LIMIT ?`).all(limit) as { card_id: string; email: string }[])
+      WHERE e.notified_at IS NULL AND c.status='done' AND c.visibility!='deleted' ${waiting} ORDER BY c.done_at, c.id LIMIT ?`)
+    .all(...(toldSince === null ? [limit] : [toldSince, limit])) as { card_id: string; email: string }[])
     .map((r) => ({ cardId: r.card_id, email: r.email }));
 }
 

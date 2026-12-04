@@ -418,7 +418,7 @@ function CardBody({ card, deck, remote, inDeck }: { card: Card; deck: Deck | nul
             )) : <p className="muted">No closed conversations.</p>)}
           </>
         ) : (
-          <HistoryTab cardId={card.id} version={card.version} users={s.users} decks={s.decks} cards={s.cards} priorityLabels={settings.priorityLabels} />
+          <HistoryTab cardId={card.id} version={card.version} users={s.users} decks={s.decks} cards={s.cards} priorityLabels={settings.priorityLabels} editable={editable && card.visibility !== 'deleted'} />
         )}
       </SideTabs>
 

@@ -173,8 +173,8 @@ describe('wiki/setEntry', () => {
     await ok('wiki/setEntry', { cardId: id, fields: { damage: 12, rarity: 'epic' } });
     await ok('wiki/setEntry', { cardId: id, typeId: item, fields: { damage: 12, rarity: null } });
     const rows = await history(id);
-    expect(rows[0].changes).toEqual([{ kind: 'entry', fields: ['rarity'], type: { from: null, to: item } }]);
-    expect(rows[1].changes).toEqual([{ kind: 'entry', fields: ['damage', 'rarity'] }]);
+    expect(rows[0].changes).toEqual([{ kind: 'entry', fields: ['rarity'], hasValues: true, type: { from: null, to: item } }]);
+    expect(rows[1].changes).toEqual([{ kind: 'entry', fields: ['damage', 'rarity'], hasValues: true }]);
     // Nothing changed: no new history row.
     const v = card(id).version;
     await ok('wiki/setEntry', { cardId: id, fields: { damage: 12 } });

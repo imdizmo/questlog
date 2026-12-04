@@ -4,7 +4,7 @@ import {
 } from 'react';
 import type * as Y from 'yjs';
 import {
-  adoptAfterResize, containerAt, DEFAULT_SIZE, filterSize, GRID, nearestSide, newId, newNodeAt, snap, spotBeside, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
+  adoptAfterResize, containerAt, DEFAULT_SIZE, filterSize, GRID, nearestSide, newId, newNodeAt, releaseAfterResize, snap, spotBeside, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
   type BoardEdge, type BoardNode, type EdgeEnd, type NodePos, type NodeType, type Point, type Rect, type Side,
 } from '../../../shared/board';
 import { cardCode, titleOf } from '../../../shared/cards';
@@ -501,7 +501,8 @@ export function Canvas({ doc, canEdit, host, awareness = null, onArrange, work }
   const moveNode = (id: string, dx: number, dy: number, at?: Point, ids: string[] = [id]) => {
     if (!byId.has(id) || !live.current.canEdit) return;
     const s = store.get(), pid = live.current.board.projectId;
-    const plan = planMove(nodes, ids, id, dx, dy, at ?? null, s, pid, hostId);
+    // A keyboard move reads the board as it is now: a held key repeats before the last step is drawn.
+    const plan = planMove(!at && doc ? readBoard(doc).nodes : nodes, ids, id, dx, dy, at ?? null, s, pid, hostId);
     if (plan.changes.length) board.setPos(plan.changes);
     if (plan.offline) showToast(OFFLINE_LIST, 'info', 4000);
     for (const d of plan.drops) {
@@ -570,6 +571,11 @@ export function Canvas({ doc, canEdit, host, awareness = null, onArrange, work }
       for (const cid of adoptAfterResize(after, id)) {
         const c = byId.get(cid);
         if (c && c.pos.parent !== id) changes.push({ id: cid, pos: { ...c.pos, parent: id } });
+      }
+      // Made smaller: what no longer fits inside goes to the container around it (or none). Not on a project
+      // board, where a frame's tasks are the list's tasks whatever the frame's size.
+      if (!live.current.board.projectId) {
+        for (const r of releaseAfterResize(after, id)) changes.push({ id: r.id, pos: { ...byId.get(r.id)!.pos, parent: r.parent } });
       }
     }
     board.setPos(changes);
@@ -725,9 +731,11 @@ export function Canvas({ doc, canEdit, host, awareness = null, onArrange, work }
       // Editing keys act only with focus on the board (or nowhere): not from the header menus or the node toolbar.
       const tgt = e.target as Element;
       const onBoard = tgt === document.body || (!!sectionRef.current?.contains(tgt) && !tgt.closest?.('.btoolbar'));
+      // Delete and Backspace also keep off the board's own buttons and links (zoom, Add, colours): there they must not delete the selected node.
+      const onControl = !!tgt.closest?.('button, a[href], .bcolors');
       if (e.key === 'Escape') {
         if (t) { setTool(null); e.preventDefault(); } else if (live.current.multi.size) { setMulti(new Set()); e.preventDefault(); } else if (sel) { setSelected(null); e.preventDefault(); } else if (selE) { selectEdge(null); e.preventDefault(); }
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !mod && ce && onBoard && (sel || selE || live.current.multi.size)) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !mod && ce && onBoard && !onControl && (sel || selE || live.current.multi.size)) {
         e.preventDefault();
         if (live.current.multi.size) { if (removeMany(live.current.multi)) setMulti(new Set()); } else if (sel) removeMany([sel]); else removeEdge(selE!);
       } else if (mod && !e.altKey && e.code === 'KeyZ' && ce && onBoard) {
@@ -760,7 +768,8 @@ export function Canvas({ doc, canEdit, host, awareness = null, onArrange, work }
       if (!canEdit) return;
       const step = GRID * (e.shiftKey ? BIG_STEP : 1);
       if (e.altKey) {
-        if (handlesFor(node.type).length) resizeNode(node.id, { ...node.pos, w: node.pos.w + arrow.x * step, h: node.pos.h + arrow.y * step });
+        const pos = (doc && readBoard(doc).nodes.find((n) => n.id === node.id)?.pos) || node.pos; // as it is now (held key)
+        if (handlesFor(node.type).length) resizeNode(node.id, { ...pos, w: pos.w + arrow.x * step, h: pos.h + arrow.y * step });
       } else moveNode(node.id, arrow.x * step, arrow.y * step);
       return;
     }

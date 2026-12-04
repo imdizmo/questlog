@@ -6,6 +6,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { openDb, newId, NewerDatabaseError } from '../server/db';
+import { createHash } from 'node:crypto';
+import { setupWorkspace } from '../server/auth';
+import { dispatch } from '../server/dispatch';
 
 const root = join(homedir(), '.cache/gametracker/scratch');
 const made: string[] = [];
@@ -178,6 +181,29 @@ describe('main.ts', () => {
     await until(() => r.out().includes(`listening on port ${port}`));
     expect(r.out()).toContain(`listening on port ${port}`);
     expect(r.err()).toBe('');
+    r.child.kill('SIGTERM');
+    await r.exited;
+  }, 30000);
+
+  it('the game data export runs in a worker thread of the real server', async () => {
+    const port = await freePort();
+    const dir = scratch();
+    const db = openDb(join(dir, 'jt.db'));
+    const me = setupWorkspace(db, { workspaceName: 'W', name: 'O', email: 'o@x.io', password: 'pw' });
+    const pid = (dispatch(db, me, 'projects/create', { name: 'Campaign' }).payload as { id: string }).id;
+    const token = 'export-thread-test-token';
+    db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)').run(createHash('sha256').update(token).digest('hex'), me.id, Date.now() + 3600e3);
+    db.close();
+    const r = startOn({ JT_HOST: '127.0.0.1', JT_DB: join(dir, 'jt.db'), JT_FILES: join(dir, 'files') }, port);
+    await until(() => r.out().includes(`QUESTLOG_LISTENING ${port}`));
+    const res = await fetch(`http://127.0.0.1:${port}/api/wiki/${pid}/export?includePages=1`, { headers: { cookie: `jt_session=${token}` } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ format: 'questlog-gamedata', campaign: { id: pid, name: 'Campaign' } });
+    // A refusal comes back from the thread as the same error.
+    expect((await fetch(`http://127.0.0.1:${port}/api/wiki/nope/export`, { headers: { cookie: `jt_session=${token}` } })).status).toBe(404);
+    // Nothing fell back to the main thread, and no scratch file is left.
+    expect(r.err()).toBe('');
+    expect(readdirSync(join(dir, 'files')).filter((f) => f.startsWith('.tmp-'))).toEqual([]);
     r.child.kill('SIGTERM');
     await r.exited;
   }, 30000);

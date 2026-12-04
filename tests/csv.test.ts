@@ -156,7 +156,7 @@ describe('cards/bulkImport', () => {
     expect(code(() => run('cards/bulkImport', { deckId: deck, cards: [] }))).toBe('400:invalid_payload');
     run('cards/bulkImport', { deckId: deck, cards: many.slice(0, 2000) });
     expect(cards()).toHaveLength(2000);
-  });
+  }, 30_000); // 2,000 tasks take a few seconds on a busy machine: the default 5 s was sometimes not enough
   it('observer → 403', () => {
     const o = mkUser('observer');
     expect(code(() => run('cards/bulkImport', { deckId: deck, cards: [row('x')] }, o))).toBe('403:forbidden');

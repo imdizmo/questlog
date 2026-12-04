@@ -1,4 +1,4 @@
-export type ShortcutScope = 'global' | 'card' | 'deck' | 'board' | 'editor';
+export type ShortcutScope = 'global' | 'card' | 'deck' | 'board' | 'graph' | 'editor';
 
 export interface Shortcut {
   /** Stable name that code uses to look the entry up. */
@@ -37,9 +37,16 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'editor.namePopover', keys: 'Alt+Enter', label: 'On a linked name, reading or editing: its menu (Open, Open beside in the wiki, Not a link here)', scope: 'editor' },
   { id: 'board.move', keys: 'Arrow keys', label: 'Move the focused node (Shift: five steps; Alt: resize)', scope: 'board' },
   { id: 'board.moveTask', keys: 'Arrow keys', label: "On a project board, moving a task card into another list's frame also moves the task to that list", scope: 'board' },
+  { id: 'graph.move', keys: 'Arrow keys', label: 'Go to the nearest entry in that direction', scope: 'graph' },
+  { id: 'graph.first', keys: 'Home', label: 'Go to the most connected entry', scope: 'graph' },
+  { id: 'graph.open', keys: 'Enter', label: 'Open the entry (or the group)', scope: 'graph' },
+  { id: 'graph.select', keys: 'Space', label: 'Select the entry, or let go of it', scope: 'graph' },
+  { id: 'graph.pan', keys: 'Shift+Arrow keys', label: 'Move the view', scope: 'graph' },
+  { id: 'graph.zoom', keys: '+ / −', label: 'Zoom in or out; 0 fits everything', scope: 'graph' },
+  { id: 'graph.escape', keys: 'Esc', label: 'Let go of the selected entry, then leave the graph', scope: 'graph' },
 ];
 
-export const SCOPE_LABEL: Record<ShortcutScope, string> = { global: 'Everywhere', deck: 'In a list', card: 'On a task', board: 'On a board', editor: 'In the text editor' };
+export const SCOPE_LABEL: Record<ShortcutScope, string> = { global: 'Everywhere', deck: 'In a list', card: 'On a task', board: 'On a board', graph: 'In a wiki graph', editor: 'In the text editor' };
 
 /** The keys of one entry (throws on a misspelt id, which is a programming error). */
 export function keysOf(id: string): string {

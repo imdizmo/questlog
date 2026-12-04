@@ -160,7 +160,7 @@ test('wiki blocks: template editor, guided start, a creature page, bring up to d
   await expect(up.getByRole('listitem').filter({ hasText: 'Drowned Man' })).toContainText('adds How to beat it');
   await page.screenshot({ path: `${SHOTS}/p4-bring-up-to-date-dark.png`, animations: 'disabled' });
   await up.getByRole('button', { name: 'Bring up to date' }).click();
-  await expect(up.getByRole('status')).toHaveText('2 entries brought up to date.');
+  await expect(up.getByRole('status').filter({ hasText: 'entries' })).toHaveText('2 entries brought up to date.');
   await up.getByRole('button', { name: 'Close' }).last().click();
   const after = (await snapshot(page)).cards.find((c: any) => c.id === dm.id);
   expect(after.layout.version).toBe(3);

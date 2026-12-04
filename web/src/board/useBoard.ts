@@ -89,7 +89,18 @@ export const readProjectId = (meta: Y.Map<unknown>): string | null => {
  */
 export function boardUndo(maps: BoardMaps): Y.UndoManager {
   // captureTimeout 0: every transaction is its own undo step (a drop, a delete, a colour).
-  return new Y.UndoManager([maps.nodes, maps.edges, maps.meta], { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+  const mine = maps.nodes.doc!.clientID;
+  return new Y.UndoManager([maps.nodes, maps.edges, maps.meta], {
+    trackedOrigins: new Set([LOCAL]), captureTimeout: 0,
+    // Undoing "I placed this" (or redoing a delete) must not take away a node or line that someone else has changed
+    // since: their change would go with it. Such a node stays; the step is used up.
+    deleteFilter: (item) => {
+      const type = item.content instanceof Y.ContentType ? item.content.type : null;
+      if (!(type instanceof Y.Map) || (item.parent !== maps.nodes && item.parent !== maps.edges)) return true;
+      for (const entry of type._map.values()) if (!entry.deleted && entry.id.client !== mine) return false;
+      return true;
+    },
+  });
 }
 
 const yNode = (n: BoardNode) => {

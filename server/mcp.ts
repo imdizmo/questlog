@@ -18,6 +18,8 @@ import { newId, toCamel, tx, type Db } from './db';
 import { anyBoardRow, boardAccess, boardHooks } from './boards';
 import { containerAt, DEFAULT_SIZE, NODE_TYPES, snap, spotBeside, type BoardEdge, type BoardNode } from '../shared/board';
 import { AppError } from './errors';
+import { textAt } from './history';
+import { unifiedDiff } from '../shared/diff';
 import { now } from './auth';
 import { mcpDailyLimit } from './billing';
 import { dispatchAll, type ChangeEvent } from './dispatch';
@@ -449,7 +451,7 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   get_card_history: {
-    description: 'Changes made to a task, newest first.',
+    description: 'Changes made to a task, newest first. hasText: get_card_version has that version\'s text and diff. truncated: get_card_version has the whole change.',
     schema: z.object({ cardId: cardRef, limit: limit() }),
     run({ db, actor }, input) {
       const card = resolveCard(db, actor, input.cardId);
@@ -458,14 +460,30 @@ const TOOLS: Record<string, Tool> = {
       const items: unknown[] = [];
       let hasMore = false;
       for (const r of db.prepare(`SELECT version, changer_id, at,
-          CASE WHEN length(changes_json) <= ${MCP_LIMITS.textChars} THEN changes_json END changes_json, length(changes_json) > ${MCP_LIMITS.textChars} changes_cut
+          CASE WHEN length(changes_json) <= ${MCP_LIMITS.textChars} THEN changes_json END changes_json, length(changes_json) > ${MCP_LIMITS.textChars} changes_cut,
+          EXISTS(SELECT 1 FROM card_texts t WHERE t.card_id=card_history.card_id AND t.version=card_history.version) has_text
           FROM card_history WHERE card_id=? ORDER BY version DESC LIMIT ?`)
         .iterate(card.id, input.limit) as Iterable<Record<string, unknown>>) {
-        const row = foldCut(toCamel(r));
+        const { hasText, ...rest } = foldCut(toCamel(r));
+        const row = hasText ? { ...rest, hasText: true } : rest;
         if (!budget.take(row)) { hasMore = true; break; }
         items.push(row);
       }
       return { cardId: card.id, items, hasMore };
+    },
+  },
+  get_card_version: {
+    description: 'One history version in full: its whole change list (lore field values before and after in changes[].values), and for a version with hasText the task or lore text as that edit left it plus what it changed (a line diff against the kept text before it). To bring a text back, send its content to update_card.',
+    schema: z.object({ cardId: cardRef, version: z.number().int().describe('A version from get_card_history.') }),
+    run({ db, actor }, input) {
+      const card = resolveCard(db, actor, input.cardId);
+      const h = db.prepare('SELECT changer_id changerId, at, changes_json j FROM card_history WHERE card_id=? AND version=?').get(card.id, input.version) as { changerId: string; at: number; j: string } | undefined;
+      if (!h) throw notFound();
+      const t = textAt(db, card.id, input.version);
+      return {
+        cardId: card.id, version: input.version, changerId: h.changerId, at: h.at, changes: JSON.parse(h.j),
+        ...(t ? { diff: t.before === null ? null : unifiedDiff(t.before, t.content), content: t.content } : {}),
+      };
     },
   },
   list_conversations: {
@@ -731,8 +749,19 @@ const TOOLS: Record<string, Tool> = {
     schema: z.object({ cardIds: z.array(cardRef).min(1).max(MCP_LIMITS.deleteCards) }),
     run(c, { cardIds }) {
       assertMayDelete(c);
-      const ids = [...new Set(cardIds.map((ref: string) => resolveCard(c.db, c.actor, ref).id))];
-      c.run(ids.map((id) => ({ name: 'cards/update', payload: { id, visibility: 'deleted' } })));
+      // A refusal names the task it was about: `cardId` as the caller wrote it.
+      const named = (ref: string, e: unknown) => (e instanceof AppError ? new AppError(e.status, e.code, { ...(e.data as object | undefined), cardId: ref }) : e);
+      const refOf = new Map<string, string>();
+      for (const ref of cardIds as string[]) {
+        try { const { id } = resolveCard(c.db, c.actor, ref); if (!refOf.has(id)) refOf.set(id, ref); } catch (e) { throw named(ref, e); }
+      }
+      const ids = [...refOf.keys()];
+      try {
+        c.run(ids.map((id) => ({ name: 'cards/update', payload: { id, visibility: 'deleted' } })));
+      } catch (e) {
+        const step = (e as { step?: number }).step;
+        throw step === undefined ? e : named(refOf.get(ids[step])!, e);
+      }
       return { ids };
     },
   },
