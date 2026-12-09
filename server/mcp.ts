@@ -183,14 +183,29 @@ const openContextsOf = (db: Db, cardId: string) =>
   new Set((db.prepare('SELECT context FROM resolvables WHERE card_id=? AND is_closed=0').all(cardId) as { context: ResolvableContext }[]).map((r) => r.context));
 
 /** The fields an agent needs to recognise and act on a card. */
+/** Drops what says nothing: null, empty lists, isDoc false, visibility default. A missing field means "none". */
+const lean = <T extends Record<string, unknown>>(o: T): Partial<T> =>
+  Object.fromEntries(Object.entries(o).filter(([k, v]) => !(v == null || (Array.isArray(v) && !v.length) || (k === 'isDoc' && v === false) || (k === 'visibility' && v === 'default')))) as Partial<T>;
+/** Words of a search text (at most 8): a task matches when every word is in its text or in a comment on it. */
+const wordsOf = (text: string | undefined) => (text ?? '').split(/\s+/).filter(Boolean).slice(0, 8);
+/** About 200 characters round the first of the words in `text`, on one line; null when none is there. */
+function snippetOf(text: string, words: string[]): string | null {
+  const low = text.toLowerCase();
+  const at = words.map((w) => low.indexOf(w.toLowerCase())).filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  if (at === undefined) return null;
+  const from = Math.max(0, at - 60);
+  return `${from ? '…' : ''}${text.slice(from, from + 200).replace(/\s+/g, ' ').trim()}${from + 200 < text.length ? '…' : ''}`;
+}
+const dayMs = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).transform((d) => Date.parse(`${d}T00:00:00Z`));
+
 function compactCard(c: Card, open: Set<ResolvableContext>, withContent = false) {
-  return {
+  return lean({
     id: c.id, seq: c.seq, title: titleOf(c.content), status: c.status, workflowStatus: derivedStatus(c, open),
     deckId: c.deckId, assigneeId: c.assigneeId, priority: c.priority, effort: c.effort, dueDate: c.dueDate,
     masterTags: c.masterTags, milestoneId: c.milestoneId, sprintId: c.sprintId, parentCardId: c.parentCardId,
     isDoc: c.isDoc, visibility: c.visibility, lastUpdatedAt: c.lastUpdatedAt,
     ...(withContent ? { content: c.content } : {}),
-  };
+  });
 }
 
 /** Cards of the visible card set in hand order for one user (the actor's view of that Hand). */
@@ -350,15 +365,17 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   search_cards: {
-    description: 'Find tasks with search tokens (as in the app search bar) and/or text in the task content. Newest first.',
+    description: 'Find tasks by words (text), search tokens (as in the app search bar) and/or changes since a day. With text: every word must be in the task or in a comment on it; tasks with all words in the title come first, then newest; each hit has a snippet. No arguments: the newest tasks.',
     schema: z.object({
-      text: z.string().min(1).max(200).optional().describe('Case-insensitive text anywhere in the task content.'),
+      text: z.string().min(1).max(200).optional().describe('Words, case-insensitive, in any order: all must be in the task text or its comments.'),
+      changedSince: dayMs.optional().describe('YYYY-MM-DD (UTC): only tasks changed or commented on since that day.'),
       tokens: z.array(searchTokenSchema).max(MAX_CHIPS).optional()
         .describe('Search tokens {category, value, isNegated, op?}, e.g. {category:"status", value:"started", isNegated:false}; owner/creator/mentioned take user ids, deck/milestone/sprint take ids.'),
       forceOr: z.boolean().optional().describe('Match any token instead of all.'),
       deckId: z.string().optional(),
       includeArchived: z.boolean().optional(),
       includeContent: z.boolean().optional().describe('Include each task\'s full content.'),
+      fields: z.enum(['brief', 'all']).default('brief').describe('brief: number, title, status, list name, day last changed, parent number, snippet. all: every field, ids included.'),
       limit: limit(),
       offset: z.number().int().min(0).max(100_000).default(0),
     }),
@@ -368,7 +385,25 @@ const TOOLS: Record<string, Tool> = {
       const where = [scope.sql, input.includeArchived ? "cards.visibility IN ('default','archived')" : "cards.visibility='default'"];
       const args: unknown[] = [...scope.args];
       if (input.deckId) { where.push('cards.deck_id=?'); args.push(input.deckId); }
-      if (input.text) { where.push("cards.content LIKE ? ESCAPE '\\'"); args.push(likeOf(input.text)); }
+      // ponytail: LIKE scan per word (tasks and their comments) under the searchMs budget; FTS5 when a workspace outgrows it.
+      const words = wordsOf(input.text);
+      const inComment = "EXISTS(SELECT 1 FROM resolvables r JOIN resolvable_entries e ON e.resolvable_id=r.id WHERE r.card_id=cards.id AND ";
+      for (const w of words) { where.push(`(cards.content LIKE ? ESCAPE '\\' OR ${inComment}e.content LIKE ? ESCAPE '\\'))`); args.push(likeOf(w), likeOf(w)); }
+      if (input.changedSince !== undefined) { where.push(`(cards.last_updated_at >= ? OR ${inComment}e.created_at >= ?))`); args.push(input.changedSince, input.changedSince); }
+      // Title hits first: every word in the first line's reach (120 characters).
+      const titleFirst = words.length ? `CASE WHEN ${words.map(() => "substr(cards.content, 1, 120) LIKE ? ESCAPE '\\'").join(' AND ')} THEN 0 ELSE 1 END, ` : '';
+      const orderArgs = words.map(likeOf);
+      const commentHit = db.prepare(`SELECT substr(e.content, 1, ${MCP_LIMITS.textChars}) c FROM resolvables r JOIN resolvable_entries e ON e.resolvable_id=r.id WHERE r.card_id=? AND e.content LIKE ? ESCAPE '\\' ORDER BY e.created_at DESC LIMIT 1`);
+      const snippet = (card: Card): string | null => {
+        const body = card.content.slice(card.content.indexOf('\n') + 1 || card.content.length, MCP_LIMITS.textChars * 10);
+        const inBody = snippetOf(body, words);
+        if (inBody) return inBody;
+        for (const w of words) {
+          const hit = commentHit.get(card.id, likeOf(w)) as { c: string } | undefined;
+          if (hit) return `comment: ${snippetOf(hit.c, words) ?? hit.c.slice(0, 200)}`;
+        }
+        return null;
+      };
       // Open thread kinds are looked up per scanned card (indexed), not loaded for the whole workspace.
       const openStmt = db.prepare('SELECT context FROM resolvables WHERE card_id=? AND is_closed=0');
       const openOf = (id: string) => new Set((openStmt.all(id) as { context: ResolvableContext }[]).map((r) => r.context));
@@ -389,6 +424,11 @@ const TOOLS: Record<string, Tool> = {
         now: now(),
       };
       const match = compileSearch(input.tokens ?? [], !!input.forceOr, ctx);
+      const titles = new Map<string, string | null>();
+      const deckStmt = db.prepare('SELECT title FROM decks WHERE id=?');
+      const deckTitle = (id: string) => { if (!titles.has(id)) titles.set(id, (deckStmt.get(id) as { title: string } | undefined)?.title ?? null); return titles.get(id)!; };
+      const seqStmt = db.prepare('SELECT seq FROM cards WHERE id=?');
+      const seqOf = (id: string) => (seqStmt.get(id) as { seq: number } | undefined)?.seq ?? null;
       const items: unknown[] = [];
       let skipped = 0;
       let hasMore = false;
@@ -397,14 +437,24 @@ const TOOLS: Record<string, Tool> = {
       let scanned = 0;
       let timedOut = false;
       // Streamed: only the page is kept; stops at the result cap or the time budget (hasMore; timedOut asks for a narrower search).
-      for (const r of db.prepare(`SELECT ${CARD_SELECT} FROM cards WHERE ${where.join(' AND ')} ORDER BY cards.last_updated_at DESC, cards.seq DESC`)
-        .iterate(...(args as any[])) as Iterable<Record<string, unknown>>) {
+      for (const r of db.prepare(`SELECT ${CARD_SELECT} FROM cards WHERE ${where.join(' AND ')} ORDER BY ${titleFirst}cards.last_updated_at DESC, cards.seq DESC`)
+        .iterate(...(args as any[]), ...orderArgs) as Iterable<Record<string, unknown>>) {
         if (++scanned % 256 === 0 && Date.now() > deadline) { hasMore = timedOut = true; break; }
         const card = toCamel<Card>(r);
         if (!match(card)) continue;
         if (skipped < input.offset) { skipped++; continue; }
         if (items.length === input.limit) { hasMore = true; break; }
-        const item = compactCard(card, openOf(card.id), !!input.includeContent);
+        const sn = words.length && !input.includeContent ? snippet(card) : null;
+        const open = openOf(card.id);
+        const flow = derivedStatus(card, open);
+        // brief: what it takes to pick a task; every tool takes the number (seq) where it takes a task id.
+        const item = input.fields === 'all'
+          ? { ...compactCard(card, open, !!input.includeContent), ...(sn ? { snippet: sn } : {}) }
+          : lean({
+            seq: card.seq, title: titleOf(card.content), status: card.status, workflowStatus: flow === card.status || flow === 'unassigned' ? null : flow,
+            list: card.deckId ? deckTitle(card.deckId) : null, changed: utcDay(card.lastUpdatedAt), parent: card.parentCardId ? seqOf(card.parentCardId) : null,
+            snippet: sn, ...(input.includeContent ? { content: card.content } : {}),
+          });
         if (!budget.take(item)) { hasMore = true; break; }
         items.push(item);
       }
@@ -412,14 +462,19 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   get_card: {
-    description: 'One task with its full content, list, open threads and subtasks.',
-    schema: z.object({ cardId: cardRef }),
-    run({ db, actor }, { cardId }) {
+    description: 'One task in one read: its full content, list, open threads, subtasks (number, title, status) and its latest comments, newest first (comments: how many, 0 for none; get_comments has them all).',
+    schema: z.object({ cardId: cardRef, comments: z.number().int().min(0).max(50).default(5).describe('Latest comment entries to include.') }),
+    run({ db, actor }, { cardId, comments }) {
       const card = resolveCard(db, actor, cardId);
       const deck = card.deckId ? db.prepare('SELECT id, title, project_id projectId FROM decks WHERE id=?').get(card.deckId) : null;
       const openThreads = rowsOf(db, 'SELECT id, context, creator_id, created_at FROM resolvables WHERE card_id=? AND is_closed=0 ORDER BY created_at LIMIT ?', card.id, MCP_LIMITS.openThreads);
-      const subCards = (db.prepare("SELECT id FROM cards WHERE parent_card_id=? AND visibility!='deleted' ORDER BY sort_index, seq LIMIT 500").all(card.id) as { id: string }[]).map((r) => r.id);
-      return { ...compactCard(card, openContextsOf(db, card.id), true), creatorId: card.creatorId, createdAt: card.createdAt, deck, openThreads, subCards };
+      const subCards = (db.prepare(`SELECT id, seq, status, substr(content, 1, 300) c FROM cards WHERE parent_card_id=? AND visibility!='deleted' ORDER BY sort_index, seq LIMIT 500`).all(card.id) as { id: string; seq: number; status: string; c: string }[])
+        .map((r) => ({ id: r.id, seq: r.seq, title: titleOf(r.c), status: r.status }));
+      const recentComments = comments ? (db.prepare(`SELECT e.id, e.resolvable_id threadId, r.context kind, r.is_closed closed, u.name author, e.created_at at, ${cutSql('e.content', 'content')}
+          FROM resolvable_entries e JOIN resolvables r ON r.id=e.resolvable_id LEFT JOIN users u ON u.id=e.author_id
+          WHERE r.card_id=? ORDER BY e.created_at DESC, e.rowid DESC LIMIT ?`).all(card.id, comments) as Record<string, unknown>[])
+        .map((e) => { const { at, closed, ...rest } = foldCut(toCamel(e)) as any; return { ...rest, at: new Date(at).toISOString().slice(0, 16), ...(closed ? { closed: true } : {}) }; }) : [];
+      return { ...compactCard(card, openContextsOf(db, card.id), true), creatorId: card.creatorId, createdAt: card.createdAt, deck, openThreads, subCards, recentComments };
     },
   },
   get_comments: {
@@ -622,22 +677,24 @@ const TOOLS: Record<string, Tool> = {
     },
   },
   add_comment: {
-    description: 'Reply in a thread (threadId), or start a new thread on a task: a comment, a block or a review request.',
+    description: 'Reply in a thread (threadId), or start a new thread on a task: a comment, a block or a review request. status also sets the task\'s status in the same step.',
     schema: z.object({
       cardId: cardRef,
       content: z.string().trim().min(1).max(100_000),
       threadId: z.string().optional().describe('Reply to this thread.'),
       kind: z.enum(['comment', 'block', 'review']).default('comment').describe('Kind of a new thread.'),
+      status: z.enum(['not_started', 'started', 'done']).optional().describe('Also set the task to this status.'),
     }),
     run(c, input) {
       const card = resolveCard(c.db, c.actor, input.cardId);
+      const setStatus = input.status && input.status !== card.status ? [{ name: 'cards/update', payload: { id: card.id, status: input.status } }] : [];
       if (input.threadId) {
         const t = c.db.prepare('SELECT card_id FROM resolvables WHERE id=?').get(input.threadId) as { card_id: string } | undefined;
         if (!t || t.card_id !== card.id) throw notFound();
-        const [r] = c.run([{ name: 'resolvables/comment', payload: { resolvableId: input.threadId, content: input.content } }]);
+        const [r] = c.run([{ name: 'resolvables/comment', payload: { resolvableId: input.threadId, content: input.content } }, ...setStatus]);
         return { threadId: input.threadId, commentId: r.id };
       }
-      const [r] = c.run([{ name: 'resolvables/create', payload: { cardId: card.id, context: input.kind, content: input.content } }]);
+      const [r] = c.run([{ name: 'resolvables/create', payload: { cardId: card.id, context: input.kind, content: input.content } }, ...setStatus]);
       return { threadId: r.id, commentId: r.entryId };
     },
   },
@@ -1059,7 +1116,7 @@ export class McpServer {
           status: 200,
           body: rpcResult(id, {
             protocolVersion, serverInfo: MCP_SERVER_INFO, capabilities: { tools: {} },
-            instructions: 'Questlog: tasks in lists in projects. Some tool names differ from the words in the app: a hero task is a main task, the Hand is the list of active tasks, and a run is a sprint. Call get_context first. Tools act as you, with your token\'s permissions.',
+            instructions: 'Questlog: tasks in lists in projects. Some tool names differ from the words in the app: a hero task is a main task, the Hand is the list of active tasks, and a run is a sprint. Call get_context first. Tools act as you, with your token\'s permissions. To recall work: search_cards with text (words, also found in comments) or changedSince, then get_card, which returns the task with its latest comments. To record work: add_comment with status. Fields that are empty are left out of results.',
           }),
         };
       }
@@ -1093,7 +1150,7 @@ export class McpServer {
       },
     };
     try {
-      const input = tool.schema.parse(args);
+      const input = tool.schema.strict().parse(args); // strict: a misspelt argument is an error, not a silent no-op
       return { content: [{ type: 'text', text: capResult(tool.run(ctx, input)) }] };
     } catch (e) {
       return { content: [{ type: 'text', text: errorText(e) }], isError: true };

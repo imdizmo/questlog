@@ -164,7 +164,7 @@ describe('MCP server', () => {
     expect((await call(token, 'get_card_version', { cardId: c.json.id, version: 99 })).isError).toBe(true);
     await call(token, 'update_card', { cardId: c.json.id, content: '# Fix the jump\nIt is floaty.' });
     // search_cards finds it by text.
-    const s = await call(token, 'search_cards', { text: 'jump' });
+    const s = await call(token, 'search_cards', { fields: 'all',  text: 'jump' });
     expect(s.json.items.map((x: any) => x.id)).toEqual([c.json.id]);
   });
 
@@ -249,7 +249,7 @@ describe('MCP server', () => {
     expect(u.text).toMatch(/not_found/);
     const c = await call(token, 'add_comment', { cardId: card, content: 'hi' });
     expect(c.isError).toBe(true);
-    const s = await call(token, 'search_cards', { text: 'Secret' });
+    const s = await call(token, 'search_cards', { fields: 'all',  text: 'Secret' });
     expect(s.json.items).toEqual([]);
     const d = await call(token, 'list_decks', {});
     expect(d.json.items).toEqual([]);
@@ -432,7 +432,7 @@ describe('MCP server', () => {
     const g = await call(token, 'get_card', { cardId: big });
     expect(Buffer.byteLength(g.text)).toBeLessThanOrEqual(50 * 1024);
     expect(g.json.truncated).toBe(true);
-    const s = await call(token, 'search_cards', { limit: 200, includeContent: true });
+    const s = await call(token, 'search_cards', { fields: 'all',  limit: 200, includeContent: true });
     expect(Buffer.byteLength(s.text)).toBeLessThanOrEqual(50 * 1024);
     // Loading stops at the result cap (hasMore) instead of building all 41 cards first.
     expect(s.json.hasMore).toBe(true);
@@ -672,5 +672,59 @@ describe('MCP server', () => {
       expect((await call(token, 'create_project', { name: ' ' })).json.error).toBe('invalid_arguments');
       expect((db.prepare("SELECT COUNT(*) n FROM projects WHERE name='X'").get() as { n: number }).n).toBe(0);
     });
+  });
+});
+
+describe('MCP as an agent\'s record', () => {
+  it('a misspelt argument is an error', async () => {
+    const token = await mkToken(mkUser('owner'));
+    const r = await call(token, 'search_cards', { query: 'jump' });
+    expect(r.isError).toBe(true);
+    expect(r.text).toContain('query');
+  });
+
+  it('search_cards: words in any order, in comments too, title hits first, snippets, changedSince, no empty fields', async () => {
+    const owner = mkUser('owner');
+    const deck = mkDeck(mkProject());
+    const token = await mkToken(owner);
+    const body = mkCard(deck, owner, 'Weather notes\n\nThe valheim mods study covers fronts and puddles.');
+    const title = mkCard(deck, owner, 'Study Valheim mods\n\nEleven of them.');
+    const viaComment = mkCard(deck, owner, 'Far view');
+    mkCard(deck, owner, 'Unrelated');
+    expect((await call(token, 'add_comment', { cardId: viaComment, content: 'Seen in the Valheim mods: bases drawn far off.' })).isError).toBe(false);
+
+    const s = await call(token, 'search_cards', { fields: 'all',  text: 'mods valheim' });
+    expect(s.json.items[0].id).toBe(title); // every word in the title: first
+    expect(s.json.items.map((x: any) => x.id).sort()).toEqual([body, title, viaComment].sort());
+    const by = new Map<string, any>(s.json.items.map((x: any) => [x.id, x]));
+    expect(by.get(body).snippet).toContain('valheim mods study');
+    expect(by.get(viaComment).snippet).toMatch(/^comment: .*Valheim mods/);
+    expect(Object.keys(by.get(title))).not.toContain('assigneeId'); // empty fields are left out
+    expect(Object.keys(by.get(title))).not.toContain('masterTags');
+    const brief = await call(token, 'search_cards', { text: 'mods valheim' });
+    expect(brief.json.items[0]).toEqual({ seq: expect.any(Number), title: 'Study Valheim mods', status: 'not_started', list: expect.any(String), changed: '1970-01-01' }); // both words are in the title: no snippet needed
+
+    expect((await call(token, 'search_cards', { fields: 'all',  text: 'mods dragons' })).json.items).toEqual([]);
+    // changedSince: the cards were made at time 0; only the commented one counts as changed today.
+    const today = new Date().toISOString().slice(0, 10);
+    expect((await call(token, 'search_cards', { fields: 'all',  changedSince: today })).json.items.map((x: any) => x.id)).toEqual([viaComment]);
+  });
+
+  it('get_card is a digest; add_comment can set the status in the same step', async () => {
+    const owner = mkUser('owner');
+    const deck = mkDeck(mkProject());
+    const token = await mkToken(owner);
+    const card = mkCard(deck, owner, 'Hero');
+    const sub = mkCard(deck, owner, 'Part one');
+    db.prepare('UPDATE cards SET parent_card_id=? WHERE id=?').run(card, sub);
+    await call(token, 'add_comment', { cardId: card, content: 'first note' });
+    const c2 = await call(token, 'add_comment', { cardId: card, content: 'second note', status: 'started' });
+    expect(c2.isError).toBe(false);
+    const g = await call(token, 'get_card', { cardId: card });
+    expect(g.json.status).toBe('started');
+    expect(g.json.recentComments.map((e: any) => e.content)).toEqual(['second note', 'first note']);
+    expect(g.json.recentComments[0]).toMatchObject({ kind: 'comment', author: expect.any(String), at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/) });
+    expect(g.json.subCards).toEqual([{ id: sub, seq: expect.any(Number), title: 'Part one', status: 'not_started' }]);
+    expect((await call(token, 'get_card', { cardId: card, comments: 0 })).json.recentComments).toEqual([]);
   });
 });

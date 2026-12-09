@@ -3,6 +3,26 @@
 What changed in each Questlog release. The release workflow publishes the section for a tag as that release's notes,
 so add a section here before tagging. When releasing, rename `[Unreleased]` to the version and date; the release job fails if the section is missing.
 
+## [0.5.4] - 2026-12-10
+
+### Phones
+- A server can also listen on an https port (`JT_TLS_PORT`, `JT_TLS_CERT`, `JT_TLS_KEY`), so Questlog can be installed
+  on a phone as an app from the browser. It comes with a web app manifest and icons.
+- On a phone the page bar shows icons instead of clipped names.
+
+### MCP: Questlog as an agent's record
+- `search_cards` `text` is now words in any order, and looks in a task's comments too. Tasks with every word in the
+  title come first, then the newest. Each hit carries a `snippet` of where the words were found.
+- `search_cards` answers in a brief shape by default: number, title, status, list name, day last changed, parent
+  number and snippet (about a third of the size). `fields: "all"` gives every field with ids, as before.
+- `search_cards` `changedSince` (YYYY-MM-DD, UTC): only tasks changed or commented on since that day.
+- `get_card` also returns the task's latest comments (`recentComments`, 5 by default, `comments: 0` for none) and its
+  subtasks as number, title and status instead of ids.
+- `add_comment` takes `status` and sets the task's status in the same step.
+- Empty fields (null, empty lists, `isDoc: false`, `visibility: "default"`) are left out of task results.
+- An argument a tool does not know is now refused (`invalid_arguments`, naming it) instead of being ignored: a
+  misspelt `text` used to return the newest tasks as if they were search results.
+
 ## [0.5.3] - 2026-12-04
 
 ### Text history

@@ -2465,6 +2465,11 @@ body.has-selection main { padding-bottom: 120px; }
   .sidebar > :not(.side-pages), .side-rail > :not(.rail-pages), .side-pages-mode, .side-nt { display: none !important; }
   .side-pages, .side-pages.icons, .side-rail { display: flex; flex-direction: row; overflow-x: auto; padding: 6px 12px; border: 0; height: auto; }
   .side-pages .side-row { white-space: nowrap; }
+  /* phone: a row of icons, the current page also named; nothing shrinks into a clipped label */
+  .side-pages > .side-item { flex: none; }
+  .side-pages .side-row { flex-direction: row; padding: 8px 10px; }
+  .side-pages .side-name { width: auto; }
+  .side-pages .side-row:not([aria-current]) .side-name { display: none; }
   .rail-pages { display: flex; }
 }
 @media (max-width: 640px) {

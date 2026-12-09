@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { createServer as createHttpsServer } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -59,6 +60,24 @@ console.log(`translate: ${translateEngine.available() ? 'language pack found' : 
 const app = buildApp({ db, webRoot: web.root, port, filesDir, exportWorker: pathToFileURL(resolve(process.argv[1])), email: { ...email, secret: loadSecret(dirname(resolve(dbPath))) }, translate: { engine: translateEngine } });
 const host = process.env.JT_HOST;
 await app.listen({ host: host ?? '0.0.0.0', port });
+// A second, encrypted port beside the plain one (JT_TLS_PORT with JT_TLS_CERT/JT_TLS_KEY, PEM files), for phones: a
+// browser installs a web app only from https. Same app, same checks; a renewed certificate is picked up within the hour.
+if (process.env.JT_TLS_PORT && process.env.JT_TLS_CERT && process.env.JT_TLS_KEY) {
+  const certFile = process.env.JT_TLS_CERT, keyFile = process.env.JT_TLS_KEY;
+  const read = () => ({ cert: readFileSync(certFile), key: readFileSync(keyFile) });
+  const tls = createHttpsServer(read(), (req, res) => app.routing(req, res));
+  tls.on('upgrade', (req, socket, head) => app.server.emit('upgrade', req, socket, head));
+  let stamp = statSync(certFile).mtimeMs;
+  setInterval(() => {
+    try {
+      const now = statSync(certFile).mtimeMs;
+      if (now !== stamp) { tls.setSecureContext(read()); stamp = now; console.log('tls: certificate reloaded'); }
+    } catch (e) { console.error(`tls: reload failed: ${(e as Error).message}`); }
+  }, 3600_000).unref();
+  const tlsPort = Number(process.env.JT_TLS_PORT);
+  await new Promise<void>((ok) => tls.listen(tlsPort, host ?? '0.0.0.0', ok));
+  console.log(`  https on port ${tlsPort}`);
+}
 console.log(`QUESTLOG_LISTENING ${port}`);
 console.log(`listening on port ${port}`);
 if (host) console.log(`  http://${host}:${port}`);
